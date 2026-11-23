@@ -376,6 +376,21 @@ function createOpale(options = {}) {
       ctx.res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length, 'Cache-Control': 'no-store' });
       ctx.res.end(pdf); return undefined;
     },
+    'POST /api/pureref/import': async (ctx) => {
+      const pureRef = require('./lib/pureref.js');
+      const bytes = await readBody(ctx.req, pureRef.LIMIT);
+      try { return pureRef.decode(bytes); }
+      catch (error) { throw new VaultError(error instanceof RangeError ? 'Fichier PureRef incomplet ou invalide.' : error.message); }
+    },
+    'POST /api/pureref/export': async (ctx) => {
+      const pureRef = require('./lib/pureref.js');
+      const { elements } = await ctx.json();
+      let bytes;
+      try { bytes = pureRef.encode(elements); }
+      catch (error) { throw new VaultError(error.message); }
+      ctx.res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
+      ctx.res.end(bytes); return undefined;
+    },
     // Import only public, validated raster images; never fetch local network addresses.
     'POST /api/image-from-url': async (ctx) => {
       const body = await ctx.json();

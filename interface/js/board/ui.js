@@ -8,6 +8,7 @@ import { SHAPES, search as searchShapes, shapeSvg } from './shapes.js';
 import { searchEmoji, searchIcons, searchStickers, iconSvg, stickerSvg } from './stickers.js';
 import { WIDGETS } from './widgets.js';
 import { openExportDialog } from './export-dialog.js';
+import { importPureRef, openPureRefExport, isPureRef } from './pureref.js';
 
 const Board = window.OpaleBoard;
 const NAMES = { text: 'Texte', sticky: 'Pense-bête', mdcard: 'Carte Markdown', shape: 'Forme', connector: 'Flèche', stroke: 'Dessin', image: 'Image', note: 'Note du coffre', file: 'Fichier', link: 'Lien', embed: 'Page intégrée', video: 'Vidéo', frame: 'Cadre', grid: 'Grille', code: 'Code', table: 'Tableau', kanban: 'Kanban', mindmap: 'Carte mentale', card: 'Tâche', flipcard: 'Carte recto-verso', usercard: 'Profil', timeline: 'Planning', comment: 'Commentaire', mermaid: 'Mermaid', poll: 'Sondage', wheel: 'Roue', scale: 'Échelle', activity: 'Activité', ui: 'Maquette' };
@@ -259,6 +260,7 @@ export class BoardUi {
       const done = isPresentation(file.name) ? () => {} : this.importPreview(spot, file);
       try {
         if (isPresentation(file.name)) await importPresentation(this, file, spot);
+        else if (isPureRef(file.name)) await importPureRef(this, file, spot, { select: false });
         else if (/\.(drawio|xml)$/i.test(file.name)) { const result = await window.OpaleBoardDrawio.importText(await file.text(), spot); this.importResult(result, { select: false }); }
         else if (/\.(mmd|mermaid)$/i.test(file.name)) this.importMermaid(await file.text(), spot, { select: false });
         else {
@@ -289,13 +291,18 @@ export class BoardUi {
   importDialog() {
     if (this.view.readOnly) return;
     const text = h('textarea.text-input.board-source', { 'aria-label': 'Source Mermaid ou draw.io', placeholder: 'flowchart LR\n  A[Idée] --> B[Projet]' });
-    const file = h('input', { type: 'file', accept: '.drawio,.xml,.mmd,.mermaid,.canvas,.pdf,.pptx,.ppt', 'aria-label': 'Fichier à importer' });
+    const file = h('input', { type: 'file', accept: '.drawio,.xml,.mmd,.mermaid,.canvas,.pdf,.pptx,.ppt,.pur', 'aria-label': 'Fichier à importer' });
     let busy = false;
     const run = async () => {
       if (busy) return; busy = true; submit.disabled = true;
       try {
         const selected = file.files[0];
         if (selected && isPresentation(selected.name)) { modal.close(); await importPresentation(this, selected, this.view.viewCenter()); return; }
+        if (selected && isPureRef(selected.name)) {
+          const imported = await importPureRef(this, selected, this.view.viewCenter());
+          if (imported) { modal.close(); this.view.zoomToSelection(); }
+          return;
+        }
         const source = selected ? await selected.text() : text.value;
         let result;
         if (selected && /\.canvas$/i.test(selected.name)) {
@@ -312,7 +319,7 @@ export class BoardUi {
       } catch (error) { reportError(error); } finally { busy = false; submit.disabled = false; }
     };
     const submit = button('Importer', run);
-    const modal = this.modal({ title: 'Importer un document ou un diagramme', body: h('div.form', h('p', 'PDF et PowerPoint : toutes les pages sur une rangée. Mermaid, draw.io et JSON Canvas : éléments modifiables.'), file, text), footer: [submit] }); text.focus();
+    const modal = this.modal({ title: 'Importer un document ou un diagramme', body: h('div.form', h('p', 'PDF et PowerPoint : toutes les pages sur une rangée. Mermaid, draw.io et JSON Canvas : éléments modifiables.'), h('p', 'PureRef 2 (.pur) : images intégrées et textes modifiables.'), file, text), footer: [submit] }); text.focus();
   }
   editMermaid(el) { this.editSource('Diagramme Mermaid', el.data.source || '', (source) => this.view.mutate(el, (d) => { d.source = source; })); }
   convertMermaid(el) {
@@ -381,6 +388,7 @@ export class BoardUi {
       { label: 'Masquer le texte des pense-bêtes', checked: v.doc.settings.privateMode, run: () => v.setMeta((doc) => { doc.settings.privateMode = !doc.settings.privateMode; }) },
       'separator',
       { label: 'Exporter le moodboard (.canvas)', run: () => download(Meta.baseName(v.path), Board.serialize(v.doc), 'application/json') },
+      { label: 'Exporter vers PureRef (.pur)', run: () => openPureRefExport(v) },
       { label: 'Exporter en PDF (.pdf)', run: () => this.exportVisual('pdf') },
       { label: 'Exporter en PNG (.png)', run: () => this.exportVisual('png') },
       { label: 'Exporter en JPG (.jpg)', run: () => this.exportVisual('jpg') },
