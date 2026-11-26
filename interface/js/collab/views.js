@@ -424,7 +424,7 @@ export class SharedBoardView extends BoardView {
     this.otherPointers = new Map();
     this.othersLayer.append(this.otherBoxes);
     this.stage.append(this.othersLayer);
-    this.sendSoon = throttle(() => this.sendPresence(), 24);
+    this.sendSoon = throttle(() => this.sendPresence(), 16);
     this.drawSoon = throttle(() => this.drawOthers(), 16);
     const p = this.project;
     const mine = (effects) => {
@@ -444,7 +444,7 @@ export class SharedBoardView extends BoardView {
       follow.on(() => this.followNow()),
     );
     this.stage.addEventListener('pointermove', (event) => { this.pointer = { x: event.clientX, y: event.clientY }; this.project.touch(); this.sendSoon(); }, { passive: true });
-    const clearPointer = () => { this.pointer = null; this.sendSoon(); };
+    const clearPointer = () => { this.pointer = null; this.sendSoon.cancel(); this.sendPresence(); };
     this.stage.addEventListener('pointerleave', clearPointer);
     this.stage.addEventListener('pointercancel', clearPointer);
     const stopFollow = () => { if (follow.is(p)) follow.stop(); };
@@ -679,7 +679,9 @@ export class SharedBoardView extends BoardView {
     if (!this.project || !this.loaded || app.workspace.activeView !== this) return;
     const r = this.stageRect();
     const center = this.toWorld(r.left + r.width / 2, r.top + r.height / 2);
-    const cursor = this.pointer && this.toWorld(this.pointer.x, this.pointer.y);
+    const pointer = this.pointer;
+    const inside = pointer && pointer.x >= r.left && pointer.x < r.right && pointer.y >= r.top && pointer.y < r.bottom;
+    const cursor = inside ? this.toWorld(pointer.x, pointer.y) : null;
     const data = { kind: 'board', cursor, sel: [...this.selection].slice(0, 60), view: { x: Math.round(center.x), y: Math.round(center.y), k: this.camera.k }, gesture: null, editing: this.editing ? this.editing.el.id : null };
     const tx = this.history.tx;
     if (tx) {
@@ -691,7 +693,7 @@ export class SharedBoardView extends BoardView {
     this.lastPresence = snapshot;
     this.project.setPresence(this.fileId, data);
   }
-  onShow() { super.onShow(); this.sendPresence && this.sendPresence(); this.followNow(); }
+  onShow() { super.onShow(); this.sendPresence(); this.drawSoon?.(); this.followNow(); }
   clearBoardPresence() {
     this.pointer = null;
     this.lastPresence = null;

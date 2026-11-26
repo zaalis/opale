@@ -41,6 +41,7 @@ async function start(name, email) {
       await app.collab.load(); window.project = await app.collab.open(joined.projectId);
     }, invitation.code);
     await Promise.all([a.waitForFunction(() => project.session.connected().length === 1, null, { timeout: 30000 }), b.waitForFunction(() => project.session.connected().length === 1, null, { timeout: 30000 })]);
+    for (const page of [a, b]) await page.waitForFunction(() => [...project.mesh.links.values()][0]?.presenceChannel?.readyState === 'open');
     console.log('PASS authenticated WebRTC between two independent Opale servers');
     const board = await a.evaluate(async () => {
       const id = project.createFile('board', 'Rapide');
@@ -164,6 +165,9 @@ async function start(name, email) {
       return { visible: !!document.querySelector('.board-import-preview'), size: bytes.length };
     });
     assert.equal(preview.visible, true); assert.ok(preview.size > 24 * 1024);
+    const previewNode = a.locator('.board-import-preview:not(.media-loading)');
+    await previewNode.waitFor();
+    assert.equal(await previewNode.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
     await a.evaluate(() => window.dropPromise);
     await b.waitForFunction(() => [...document.querySelectorAll('.b-image img')].some(img => img.complete && img.naturalWidth === 256), null, { timeout: 15000 });
     assert.equal(fs.readdirSync(path.join(temp, 'drive', 'files')).map(f => JSON.parse(fs.readFileSync(path.join(temp, 'drive', 'files', f)))).filter(f => f.appProperties?.opaleKind === 'attachment' || f.props?.opaleKind === 'attachment').length, 0);
@@ -191,9 +195,12 @@ async function start(name, email) {
       stage.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 550, clientY: rect.top + 320 }));
       app.workspace.activeView.select(ids);
     }, mixed.ids);
-    const batchPointer = await pointerAt(stage.x + 420, stage.y + 300);
+    const batchPointers = [];
+    for (const [x, y] of [[420, 300], [450, 320], [480, 340]]) {
+      batchPointers.push(await pointerAt(stage.x + x, stage.y + y));
+    }
     await b.waitForFunction(() => [...document.querySelectorAll('.b-image img')].filter(img => img.alt.startsWith('lot-') && img.complete && img.naturalWidth === 512).length === 6, null, { timeout: 6000 });
-    console.log(`PASS all 6 simultaneous image drops rendered with Drive offline in ${Date.now() - batchStarted} ms; cursor update in ${batchPointer} ms during the transfer`);
+    console.log(`PASS all 6 simultaneous image drops rendered with Drive offline in ${Date.now() - batchStarted} ms; cursor updates in ${batchPointers.join(', ')} ms during the transfer`);
     assert.equal(await b.evaluate(() => {
       const batch = app.workspace.activeView.doc.elements.filter(el => /\/lot-\d+\.png$/.test(el.data.file || ''));
       return batch.length === 6 && batch.every((el, i) => batch.slice(i + 1).every(other => !window.OpaleBoard.intersects(el, other)));
@@ -202,6 +209,13 @@ async function start(name, email) {
     assert.deepEqual(await b.evaluate(async () => Promise.all([...document.querySelectorAll('.b-image img')]
       .filter(img => img.alt.startsWith('lot-')).map(async img => (await fetch(img.src + '&cacheOnly=1')).status))), Array(6).fill(200));
     const imageId = await a.evaluate(() => app.workspace.activeView.doc.elements.find(el => el.kind === 'image').id);
+    for (const page of [a, b]) {
+      const image = page.locator(`[data-id="${imageId}"] .b-image`);
+      assert.deepEqual(await image.evaluate(node => {
+        const style = getComputedStyle(node);
+        return [style.backgroundColor, style.borderTopWidth];
+      }), ['rgba(0, 0, 0, 0)', '0px']);
+    }
     await a.evaluate(id => { const v = app.workspace.activeView, el = v.byId.get(id); v.history.begin('move'); v.history.capture(el); el.x += 80; el.w += 40; v.sync([id]); }, imageId);
     await b.waitForFunction(id => app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), imageId);
     assert.equal(await b.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId), 450);

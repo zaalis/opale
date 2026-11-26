@@ -60,7 +60,7 @@
 /* ----------------------------------------------- pointers on boards */
 .collab-board-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 6; }
 .collab-pointer { position: absolute; width:16px; height:18px; transition: left 90ms linear, top 90ms linear; }
-.collab-board-layer .collab-pointer { top: 0; left: 0; transition: transform 24ms linear; }
+.collab-board-layer .collab-pointer { top: 0; left: 0; transition: transform 16ms linear; }
 .collab-pointer.is-idle { opacity: .45; }
 .collab-pointer-arrow { position: absolute; left: -1px; top: -1px; }
 .collab-pointer .collab-tag { position: absolute; left: 14px; top: 16px; border-radius: 0 4px 4px 4px; }
