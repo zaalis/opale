@@ -60,13 +60,14 @@
 /* ----------------------------------------------- pointers on boards */
 .collab-board-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 6; }
 .collab-pointer { position: absolute; width:16px; height:18px; transition: left 90ms linear, top 90ms linear; }
+.collab-board-layer .collab-pointer { top: 0; left: 0; transition: transform 24ms linear; }
 .collab-pointer.is-idle { opacity: .45; }
 .collab-pointer-arrow { position: absolute; left: -1px; top: -1px; }
 .collab-pointer .collab-tag { position: absolute; left: 14px; top: 16px; border-radius: 0 4px 4px 4px; }
 .collab-box { position: absolute; border: 2px solid var(--who); border-radius: 4px; transform-origin: center; }
 .collab-box.is-idle { opacity: .5; }
 .collab-box.is-ghost { border-style: dashed; background: color-mix(in srgb, var(--who) 10%, transparent); transition: left 80ms linear, top 80ms linear, width 80ms linear, height 80ms linear; }
-@media (prefers-reduced-motion: reduce) { .collab-pointer, .collab-box.is-ghost { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .collab-pointer, .collab-board-layer .collab-pointer, .collab-box.is-ghost { transition: none; } }
 
 /* ------------------------------------------------------------ dialogs */
 .collab-modal { max-width: 620px; }

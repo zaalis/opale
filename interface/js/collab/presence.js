@@ -36,6 +36,10 @@ export class PresenceBar {
     const view = this.view; const project = view.project;
     if (!project) { this.el.replaceChildren(); return; }
     const people = project.participants();
+    const target = follow.is(project) ? follow.target : null;
+    const snapshot = JSON.stringify([view.fileId, target, people.map(({ id, name, device, state, presence }) => [id, name, device, state, presence.doc, !!presence.typing])]);
+    if (snapshot === this.snapshot) return;
+    this.snapshot = snapshot;
     const here = people.filter((person) => person.presence.doc === view.fileId);
     const elsewhere = people.filter((person) => person.presence.doc !== view.fileId);
     const face = (person, away) => {
@@ -49,8 +53,7 @@ export class PresenceBar {
     this.el.replaceChildren(...here.map((person) => face(person, false)), ...elsewhere.slice(0, 4).map((person) => face(person, true)),
       ...(elsewhere.length > 4 ? [h('span.collab-face-more', `+${elsewhere.length - 4}`)] : []));
     this.el.hidden = !people.length;
-    const target = follow.target;
-    if (target && follow.is(project)) {
+    if (target) {
       this.pill.hidden = false;
       this.pill.style.setProperty('--who', target.color);
       this.pill.replaceChildren(h('span', `Vous suivez ${target.name}`), h('button.btn.small', { type: 'button', onClick: () => follow.stop() }, 'Arrêter'));

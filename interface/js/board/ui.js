@@ -11,6 +11,12 @@ import { openExportDialog } from './export-dialog.js';
 import { importPureRef, openPureRefExport, isPureRef } from './pureref.js';
 
 const Board = window.OpaleBoard;
+const zoomPercent = new Intl.NumberFormat('fr-FR', { maximumSignificantDigits: 2 });
+function fileDropPosition(at, index, columns) {
+  if (!columns) return { x: at.x + index * 36, y: at.y + index * 36 };
+  const { w, h } = Board.KINDS.image;
+  return { x: at.x + (index % columns) * (w + 24), y: at.y + Math.floor(index / columns) * (h + 24) };
+}
 const NAMES = { text: 'Texte', sticky: 'Pense-bête', mdcard: 'Carte Markdown', shape: 'Forme', connector: 'Flèche', stroke: 'Dessin', image: 'Image', note: 'Note du coffre', file: 'Fichier', link: 'Lien', embed: 'Page intégrée', video: 'Vidéo', frame: 'Cadre', grid: 'Grille', code: 'Code', table: 'Tableau', kanban: 'Kanban', mindmap: 'Carte mentale', card: 'Tâche', flipcard: 'Carte recto-verso', usercard: 'Profil', timeline: 'Planning', comment: 'Commentaire', mermaid: 'Mermaid', poll: 'Sondage', wheel: 'Roue', scale: 'Échelle', activity: 'Activité', ui: 'Maquette' };
 const svgNS = 'http://www.w3.org/2000/svg';
 const button = (label, run) => h('button.btn.small', { type: 'button', onClick: run }, label);
@@ -59,7 +65,9 @@ export class BoardUi {
   update() {
     const v = this.view;
     this.updateHistory(); this.updateTools();
-    this.zoomLabel.textContent = `${Math.round(v.camera.k * 100)} %`;
+    const percent = v.camera.k * 100;
+    const zoom = percent >= 1 ? Math.round(percent) : percent >= 0.0001 ? zoomPercent.format(percent) : percent.toExponential(1).replace('.', ',');
+    this.zoomLabel.textContent = `${zoom} %`;
     this.saveLabel.textContent = v.conflict ? 'Conflit' : v.readOnly ? 'Lecture seule' : v.unsaved || v.saving ? 'Enregistrement…' : 'Enregistré';
     const { x, y, k } = v.camera;
     this.preview.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
@@ -149,9 +157,10 @@ export class BoardUi {
     const v = this.view;
     if (v.readOnly || !elements.length) return [];
     v.change(() => { for (const el of elements) v.add(el, el.kind === 'frame' ? 0 : v.doc.elements.length); });
-    if (options.select !== false) v.select(elements.map((el) => el.id));
-    else v.clearSelection();
-    v.stage.focus();
+    if (options.select !== false) {
+      v.select(elements.map((el) => el.id));
+      if (app.workspace.activeView === v) v.stage.focus();
+    }
     return elements;
   }
   placeItem(item, at = this.view.viewCenter()) {
@@ -231,13 +240,10 @@ export class BoardUi {
     }
     paths = ordinary;
     if (this.view.shared) {
-      const copied = [];
-      for (const path of paths) {
-        copied.push(await this.shareFile(path));
-      }
-      paths = copied;
+      paths = await Promise.all(paths.map((path) => this.shareFile(path)));
     }
-    const elements = paths.filter((path) => store.has(path)).map((path, i) => { const kind = Meta.kindOf(path); const sharedAsset = /^@shared\/[^/]+\/assets\//.test(path); return Board.create(['image', 'video'].includes(kind) || (kind === 'note' && !sharedAsset) ? kind : 'file', { x: at.x + i * 36, y: at.y + i * 36, data: { file: path } }); });
+    const columns = paths.every((path) => Meta.kindOf(path) === 'image') ? Math.ceil(Math.sqrt(paths.length)) : 0;
+    const elements = paths.filter((path) => store.has(path)).map((path, i) => { const kind = Meta.kindOf(path); const sharedAsset = /^@shared\/[^/]+\/assets\//.test(path); return Board.create(['image', 'video'].includes(kind) || (kind === 'note' && !sharedAsset) ? kind : 'file', { ...fileDropPosition(at, i, columns), data: { file: path } }); });
     return this.addElements(elements, options);
   }
   importPreview(at, file) {
@@ -254,9 +260,11 @@ export class BoardUi {
   }
   async dropFiles(files, at) {
     if (this.view.readOnly) return;
+    const batch = [...files];
+    const columns = batch.every((file) => Meta.kindOf(file.name) === 'image') ? Math.ceil(Math.sqrt(batch.length)) : 0;
     // Every drop reserves its place immediately, before any network request.
-    await Promise.all([...files].map(async (file, index) => {
-      const spot = { x: at.x + index * 36, y: at.y + index * 36 };
+    await Promise.all(batch.map(async (file, index) => {
+      const spot = fileDropPosition(at, index, columns);
       const done = isPresentation(file.name) ? () => {} : this.importPreview(spot, file);
       try {
         if (isPresentation(file.name)) await importPresentation(this, file, spot);
@@ -265,7 +273,7 @@ export class BoardUi {
         else if (/\.(mmd|mermaid)$/i.test(file.name)) this.importMermaid(await file.text(), spot, { select: false });
         else {
           const path = await uploadFile(file, this.view.path);
-          await app.workspace.waitFor(path);
+          if (!this.view.shared) await app.workspace.waitFor(path);
           await this.addVaultFiles([path], spot, { select: false });
         }
       } catch (error) { reportError(error); }
@@ -277,7 +285,8 @@ export class BoardUi {
     const done = this.importPreview(at);
     try {
       const { path } = await api('/api/image-from-url', { method: 'POST', body: { url, source: this.view.path } });
-      await app.workspace.waitFor(path); await this.addVaultFiles([path], at, { select: false });
+      if (!this.view.shared) await app.workspace.waitFor(path);
+      await this.addVaultFiles([path], at, { select: false });
     } catch (error) { reportError(error); }
     finally { done(); }
   }

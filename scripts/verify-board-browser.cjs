@@ -81,6 +81,30 @@ function packagedServer(executable) {
     await page.keyboard.press('Control+y');
     await page.waitForFunction(() => window.__testApp.workspace.activeView.doc.elements[0].data.text === 'Première idée');
     console.log('PASS sticky creation, text edit, autosave, undo, redo');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const zoomOut = page.locator('.board-zoom').getByRole('button', { name: '−', exact: true });
+    await zoomOut.click();
+    await page.locator('.board-stage').focus();
+    for (let i = 0; i < 32; i++) await page.keyboard.press('Control+-');
+    const kBeforeWheel = await page.evaluate(() => window.__testApp.workspace.activeView.camera.k);
+    assert.ok(kBeforeWheel > 0 && kBeforeWheel < 0.001);
+    assert.notEqual(await page.locator('.board-zoom .btn').nth(1).textContent(), '0 %');
+    const pointer = { x: Math.round(stage.x + stage.width * .32), y: Math.round(stage.y + stage.height * .41) };
+    const anchor = await page.evaluate(({ x, y }) => window.__testApp.workspace.activeView.toWorld(x, y), pointer);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.mouse.move(pointer.x, pointer.y);
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction(k => window.__testApp.workspace.activeView.camera.k < k * .85, kBeforeWheel);
+    const placed = await page.evaluate(({ x, y }) => window.__testApp.workspace.activeView.toScreen(x, y), anchor);
+    assert.ok(Math.hypot(placed.x - pointer.x, placed.y - pointer.y) < 0.01, JSON.stringify({ pointer, placed }));
+    await page.locator('.board-zoom .btn').nth(1).click();
+    await page.waitForFunction(() => Math.abs(window.__testApp.workspace.activeView.camera.k - 1) < 1e-9);
+    await page.evaluate(() => window.__testApp.workspace.activeView.zoomToBox({ x: -1e6, y: -1e6, w: 2e6, h: 2e6 }, false));
+    assert.ok(await page.evaluate(() => window.__testApp.workspace.activeView.camera.k < 0.001));
+    await page.locator('.board-zoom').getByRole('button', { name: 'Tout afficher' }).click();
+    await page.waitForFunction(() => window.__testApp.workspace.activeView.camera.k === 1);
+    await page.locator('.k-sticky').waitFor();
+    console.log('PASS button, keyboard and wheel zoom out below 0.1%; pointer anchor, distant fit and reset remain usable');
     await page.getByRole('button', { name: 'Ajouter', exact: true }).click();
     await page.getByRole('button', { name: 'Formes', exact: true }).click();
     assert.ok(await page.locator('.board-library-item').count() > 10);
@@ -92,7 +116,7 @@ function packagedServer(executable) {
     const shape = await page.locator('.k-shape').boundingBox();
     await page.mouse.move(shape.x + shape.width / 2, shape.y + shape.height / 2);
     await page.mouse.down(); await page.mouse.move(shape.x + shape.width / 2 + 120, shape.y + shape.height / 2 + 80, { steps: 8 }); await page.mouse.up();
-    await page.waitForFunction(() => window.__testApp.workspace.activeView.ui.selection.hidden);
+    assert.equal(await page.evaluate(() => window.__testApp.workspace.activeView.selected[0]?.kind), 'shape');
     assert.equal(await page.locator('.board-guide, .board-marquee, .b-drag-ghost').count(), 0);
     // Cancelling a move rolls back geometry and removes every temporary aid.
     const cancelBox = await page.locator('.k-shape').boundingBox();
@@ -122,7 +146,7 @@ function packagedServer(executable) {
       document.body.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: data }));
     });
     assert.equal(await page.locator('.is-dropping, .is-dropping-note').count(), 0);
-    console.log('PASS completed drag has no handles; Escape, native drops and global dragend clean up');
+    console.log('PASS selection persists after moving; Escape, native drops and global dragend clean up');
     await page.evaluate(async () => { const { app } = await import('/js/core.js'); const v = app.workspace.activeView; v.ui.importMermaid('flowchart LR\n A[Idée] --> B[Prototype]', { x: -300, y: 300 }); v.zoomToFit(false); });
     await page.waitForSelector('.k-connector');
     console.log('PASS shape library, pointer drag, Mermaid import and connectors');

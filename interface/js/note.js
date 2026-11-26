@@ -132,6 +132,7 @@ export class NoteView {
     this.body = h('div.note-body');
     this.sizer = h('div.note-sizer', this.titleEl, this.body);
     this.scroller = h('div.note-scroll', { tabIndex: -1 }, this.sizer);
+    this.bindTitleSelection();
     this.typebar = new TypographyBar(this);
     this.el = h('div.view.note-view', this.header, this.typebar.el, this.banner, this.scroller);
     bindNoteInteractions(this.body, this);
@@ -169,6 +170,80 @@ export class NoteView {
     });
   }
 
+  bindTitleSelection() {
+    // Native mouse selection is bounded by the editing host where it starts.
+    let start;
+    const controller = this.titleSelection = new AbortController();
+    this.titleHighlight = typeof Highlight === 'function' ? new Highlight() : null;
+    const point = (event) => document.caretRangeFromPoint(event.clientX, event.clientY);
+    const region = (node) => this.titleEl.contains(node) ? this.titleEl : this.body.contains(node) ? this.body : null;
+    this.sizer.addEventListener('mousedown', (event) => {
+      start = null;
+      if (event.button !== 0 || event.detail !== 1 || event.shiftKey || !['reading', 'rich'].includes(this.mode)) return;
+      if (event.target.closest('a,button,input,textarea,img,video,audio,[contenteditable="false"]') || !region(event.target)) return;
+      const range = point(event);
+      if (range && region(range.startContainer)) start = range;
+    }, true);
+    const extend = (event) => {
+      if (!start || !this.sizer.contains(start.startContainer)) return;
+      const end = point(event);
+      const from = region(start.startContainer);
+      const to = end && region(end.startContainer);
+      if (from && to && from !== to) {
+        event.preventDefault();
+        getSelection().setBaseAndExtent(start.startContainer, start.startOffset, end.startContainer, end.startOffset);
+      }
+    };
+    this.sizer.addEventListener('mousemove', (event) => {
+      if (event.buttons & 1) extend(event);
+      else start = null;
+    }, true);
+    this.sizer.addEventListener('mouseup', (event) => { extend(event); start = null; }, true);
+    document.addEventListener('selectionchange', () => {
+      const range = this.selectedTitleAndBody();
+      if (!this.titleHighlight) return;
+      this.titleHighlight.clear();
+      if (range) {
+        const title = range.cloneRange();
+        title.setEnd(this.titleEl, this.titleEl.childNodes.length);
+        const body = range.cloneRange();
+        body.setStart(this.body.firstElementChild || this.body, 0);
+        this.titleHighlight.add(title).add(body);
+        CSS.highlights.set('note-title-and-body', this.titleHighlight);
+        this.sizer.classList.add('is-cross-selecting');
+      } else {
+        this.clearTitleSelection();
+      }
+    }, { signal: controller.signal });
+    document.addEventListener('copy', (event) => {
+      const range = this.selectedTitleAndBody();
+      if (!range || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData('text/plain', this.titleSelectionText(range));
+    }, { signal: controller.signal });
+  }
+
+  clearTitleSelection() {
+    this.titleHighlight?.clear();
+    if (this.titleHighlight && CSS.highlights.get('note-title-and-body') === this.titleHighlight) CSS.highlights.delete('note-title-and-body');
+    this.sizer.classList.remove('is-cross-selecting');
+  }
+
+  selectedTitleAndBody() {
+    const selection = getSelection();
+    if (app.workspace.activeView !== this || !selection.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    return this.titleEl.contains(range.startContainer) && this.body.contains(range.endContainer) ? range : null;
+  }
+
+  titleSelectionText(range) {
+    const content = range.cloneContents();
+    for (const block of content.querySelectorAll('br,p,div,h1,h2,h3,h4,h5,h6,li,blockquote,pre,tr')) {
+      block.after('\n');
+    }
+    return content.textContent.replace(/\n{3,}/g, '\n\n').trimEnd();
+  }
+
   updateHeader() {
     const folder = Meta.dirName(this.path);
     const parts = folder ? folder.split('/') : [];
@@ -182,8 +257,15 @@ export class NoteView {
     this.modeBtn.innerHTML = icon(reading ? 'pencil' : 'book');
     this.modeBtn.title = reading ? 'Passer en édition (Ctrl+E)' : 'Passer en lecture (Ctrl+E)';
     this.el.dataset.mode = this.mode;
-    if (document.activeElement !== this.titleEl) this.titleEl.textContent = Meta.stem(this.path);
+    this.updateTitleText(Meta.stem(this.path));
     this.syncTitleStyle();
+  }
+
+  updateTitleText(title) {
+    const current = this.titleEl.textContent;
+    if (document.activeElement === this.titleEl && current !== this.displayedTitle) return;
+    if (current !== title) this.titleEl.textContent = title;
+    this.displayedTitle = title;
   }
 
   // ---------------------------------------------------------------- loading
@@ -1021,7 +1103,10 @@ export class NoteView {
   async renameFromTitle() {
     const wanted = this.titleEl.textContent.replace(/\s+/g, ' ').trim();
     const current = Meta.stem(this.path);
-    if (!wanted || wanted === current) { this.titleEl.textContent = current; return; }
+    if (!wanted || wanted === current) {
+      if (this.titleEl.textContent !== current) this.titleEl.textContent = current;
+      return;
+    }
     try {
       await this.flush();
       await api('/api/rename', { method: 'POST', body: { from: this.path, to: Meta.joinPath(Meta.dirName(this.path), `${wanted}.md`) } });
@@ -1060,6 +1145,12 @@ export class NoteView {
 
   // Right-click in the note: clipboard actions while typing, link actions on a link.
   contextMenu(event) {
+    const crossSelection = this.selectedTitleAndBody();
+    if (crossSelection) {
+      event.preventDefault();
+      const selected = this.titleSelectionText(crossSelection);
+      return showMenu(event.clientX, event.clientY, [{ label: 'Copier', icon: 'copy', run: () => navigator.clipboard.writeText(selected).then(() => toast('Copié')).catch(reportError), hint: 'Ctrl+C' }]);
+    }
     if (this.mode === 'live' && this.images.contextMenu(event)) return undefined;
     event.preventDefault();
     const textarea = event.target.closest('textarea');
@@ -1069,7 +1160,7 @@ export class NoteView {
     const media = event.target.closest('img.embed-image[data-path], video.embed-video[data-path], audio.embed-audio[data-path]');
     if (media && media.dataset.path) return showMenu(event.clientX, event.clientY, [
       { label: 'Ouvrir dans un nouvel onglet', run: () => app.workspace.openPath(media.dataset.path, { newTab: true }) },
-      { label: 'Télécharger le fichier', run: () => downloadFile(media.dataset.path) },
+      { label: media.matches('img') ? 'Télécharger l’image' : 'Télécharger le fichier', run: () => downloadFile(media.dataset.path) },
     ]);
     const selected = String(window.getSelection() || '');
     if (this.mode === 'rich' && this.rich) {
@@ -1145,6 +1236,10 @@ export class NoteView {
     return { words: meta.words, chars: meta.chars, backlinks: store.backlinkCount(this.path) };
   }
 
-  onHide() { this.images.reset(); }
-  destroy() { this.typebar?.destroy(); this.images.reset(); closeSuggest(); if (this.dirty) this.flush(); }
+  onHide() { this.clearTitleSelection(); this.images.reset(); }
+  destroy() {
+    this.titleSelection?.abort();
+    this.clearTitleSelection();
+    this.typebar?.destroy(); this.images.reset(); closeSuggest(); if (this.dirty) this.flush();
+  }
 }

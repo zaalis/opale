@@ -49,7 +49,7 @@ if /I "%~1"=="--with-server" (
     echo Packaging opale-server.exe ...
     pushd ..
     if not exist node_modules\@yao-pkg\pkg call npm install --no-audit --no-fund
-    call npx --no-install pkg . --targets node22-win-x64 --no-bytecode --public --output dist\opale-server.exe
+    call npx --no-install pkg . --targets node22-win-x64 --no-bytecode --public --compress GZip --output dist\opale-server.exe
     if errorlevel 1 ( popd & goto :failed )
     popd
 )

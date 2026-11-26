@@ -283,10 +283,10 @@ function createOpale(options = {}) {
       const body = await ctx.json(); const vault = needVault();
       const folder = typeof body.folder === 'string' ? cleanRelative(body.folder, { allowRoot: true }) : vault.newNoteFolder(body.source);
       // `ext: 'canvas'` creates a moodboard instead of a note.
-      const ext = body.ext === 'canvas' ? 'canvas' : 'md';
-      const name = String(body.name || (ext === 'canvas' ? 'Moodboard' : 'Sans titre')).replace(/\.(md|canvas)$/i, '');
+      const ext = ['canvas', 'op'].includes(body.ext) ? body.ext : 'md';
+      const name = String(body.name || (ext === 'canvas' ? 'Moodboard' : ext === 'op' ? 'Maquette' : 'Sans titre')).replace(/\.(md|canvas|op)$/i, '');
       const target = body.exact ? Meta.joinPath(folder, `${name}.${ext}`) : vault.uniquePath(folder, name, ext);
-      const content = typeof body.content === 'string' ? body.content : ext === 'canvas' ? Board.serialize(Board.emptyDoc()) : '';
+      const content = typeof body.content === 'string' ? body.content : ext !== 'md' ? Board.serialize(Board.emptyDoc()) : '';
       const entry = vault.write(target, content, { createOnly: true });
       return { path: entry.path, mtime: entry.mtime };
     },

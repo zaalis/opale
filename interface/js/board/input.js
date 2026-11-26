@@ -2,7 +2,7 @@
 // selection, moving with alignment guides, resizing and rotating, lines that
 // stick to what they join, drawing, panning and zooming, shortcuts,
 // clipboard and drag and drop.
-import { app, isTextInput, toast, topModal } from '../core.js';
+import { app, isTextInput, reportError, toast, topModal } from '../core.js';
 import { WIDGETS } from './widgets.js';
 import { place } from './render.js';
 import { droppedImageUrl, mayDropImage } from '../drop-image.js';
@@ -235,7 +235,7 @@ export class Input {
       for (const frame of moving.filter((el) => el.kind === 'frame' || el.kind === 'grid')) {
         const box = Board.bounds(frame);
         for (const el of view.doc.elements) {
-          if (ids.has(el.id) || el.locked || el.kind === 'connector') continue;
+          if (ids.has(el.id) || el.locked || view.layer(el.layer).locked || el.kind === 'connector') continue;
           const c = Board.center(Board.bounds(el));
           if (c.x > box.x && c.x < box.x + box.w && c.y > box.y && c.y < box.y + box.h && el !== frame) { ids.add(el.id); moving.push(el); }
         }
@@ -275,7 +275,7 @@ export class Input {
       }
       if (cancelled) { view.history.cancel(); view.reindex(); view.sync(); return; }
       if (view.history.commit()) { view.markDirty(); view.ui.updateHistory(); }
-      view.clearSelection();
+      view.ui.update();
     }, { edgePan: true });
   }
 
@@ -749,9 +749,9 @@ export class Input {
     if (event.ctrlKey || (mouseWheel && !event.shiftKey)) {
       const unit = event.deltaMode === 1 ? 33 : 1;
       const factor = Math.exp((-event.deltaY * unit) * (event.ctrlKey && !mouseWheel ? 0.01 : 0.0018));
-      const goal = Math.max(0.05, Math.min(8, (this.zoomGoal && this.zoomGoal.until > performance.now() ? this.zoomGoal.k : c.k) * factor));
+      const base = this.zoomGoal && this.zoomGoal.until > performance.now() ? this.zoomGoal.k : c.k;
+      const goal = view.zoomAt(event.clientX, event.clientY, base * factor, mouseWheel);
       this.zoomGoal = { k: goal, until: performance.now() + 180 };
-      view.zoomAt(event.clientX, event.clientY, goal, mouseWheel);
       return;
     }
     const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
@@ -954,7 +954,7 @@ export class Input {
       return;
     }
     const path = transfer.getData('text/x-opale-path') || transfer.getData('application/x-opale-path');
-    if (path) { event.preventDefault(); event.stopPropagation(); view.ui.addVaultFiles(path.split('\n').filter(Boolean), at, { select: false }); return; }
+    if (path) { event.preventDefault(); event.stopPropagation(); view.ui.addVaultFiles(path.split('\n').filter(Boolean), at, { select: false }).catch(reportError); return; }
     const files = [...transfer.files];
     if (files.length) { event.preventDefault(); event.stopPropagation(); view.ui.dropFiles(files, at); return; }
     const url = droppedImageUrl(transfer);

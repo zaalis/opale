@@ -1,4 +1,5 @@
 import { installDesign } from '../design/editor.js';
+import { installPrototype } from '../prototype/editor.js';
 // Opale — a moodboard open in a tab: an infinite board of stickies, shapes,
 // drawings, pictures, notes and the rest, saved to its ".canvas" file as you
 // work. This module holds the document, the camera, drawing and saving; the
@@ -12,7 +13,10 @@ import { Input } from './input.js';
 import { BoardUi } from './ui.js';
 
 const Board = window.OpaleBoard;
-export const MIN_ZOOM = 0.05; export const MAX_ZOOM = 8;
+// Keep inverse coordinates and squared distances finite at extreme scales.
+const MIN_CAMERA_SCALE = 1e-140;
+const MAX_ZOOM = 8;
+export const clampZoom = (k) => Math.max(MIN_CAMERA_SCALE, Math.min(MAX_ZOOM, k));
 const SAVE_DELAY = 500; const SAVE_MAX_WAIT = 3000;
 
 // "a.b.2.c" inside an object.
@@ -122,6 +126,7 @@ export class BoardView {
       this.adoptText(file.content, file.mtime);
       this.loaded = true;
       installDesign(this);
+      if (Meta.extOf(this.path) === 'op') installPrototype(this);
       if (this.savedCamera) this.setCamera(this.savedCamera.x, this.savedCamera.y, this.savedCamera.k);
       else this.zoomToFit(false);
       this.ui.update();
@@ -131,7 +136,11 @@ export class BoardView {
   }
 
   adoptText(text, mtime) {
-    const { doc, problem } = Board.parse(text);
+    let { doc, problem } = Board.parse(text);
+    if (Meta.extOf(this.path) === 'op' && !problem) {
+      try { const source = JSON.parse(text); if (!source || !Array.isArray(source.nodes) || !Array.isArray(source.edges) || !source.opale || source.opale.version !== 1) problem = 'Ce fichier .op est invalide ou utilise une version non prise en charge.'; }
+      catch { problem = 'Ce fichier .op est illisible.'; }
+    }
     this.mtime = mtime; this.savedText = text;
     this.readOnly = !!problem;
     if (problem) this.showBanner(`${problem} Le moodboard est ouvert en lecture seule pour ne pas écraser le fichier.`, [['Ouvrir comme texte', () => this.openAsText()]]);
@@ -216,7 +225,7 @@ export class BoardView {
 
   // --------------------------------------------------------------- camera
   setCamera(x, y, k) {
-    this.camera = { x, y, k: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, k)) };
+    this.camera = { x, y, k: clampZoom(k) };
     this.applyCamera();
   }
   applyCamera() {
@@ -241,18 +250,20 @@ export class BoardView {
   // Glide to a camera instead of jumping there.
   animateCamera(target, duration = 260) {
     cancelAnimationFrame(this.cameraFrame);
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { this.setCamera(target.x, target.y, target.k); return; }
+    const k = clampZoom(target.k);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { this.setCamera(target.x, target.y, k); return; }
     const from = { ...this.camera }; const start = performance.now();
-    const k = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, target.k));
+    const logScale = Math.log(k / from.k);
+    const scaleChange = Math.expm1(logScale);
     const step = (now) => {
       const t = Math.min(1, (now - start) / duration);
+      if (t === 1) { this.setCamera(target.x, target.y, k); return; }
       const e = 1 - (1 - t) ** 3;
       // Interpolate the zoom geometrically so the motion feels even.
-      const zoom = from.k * (k / from.k) ** e;
-      const ratio = (zoom - from.k) / ((k - from.k) || 1);
-      const blend = Math.abs(k - from.k) > 1e-6 ? ratio : e;
+      const zoom = from.k * Math.exp(logScale * e);
+      const blend = scaleChange ? Math.expm1(logScale * e) / scaleChange : e;
       this.setCamera(from.x + (target.x - from.x) * blend, from.y + (target.y - from.y) * blend, zoom);
-      if (t < 1) this.cameraFrame = requestAnimationFrame(step);
+      this.cameraFrame = requestAnimationFrame(step);
     };
     this.cameraFrame = requestAnimationFrame(step);
   }
@@ -263,23 +274,26 @@ export class BoardView {
 
   zoomAt(clientX, clientY, k, animate = false) {
     const r = this.stageRect();
-    const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, k));
+    const zoom = clampZoom(k);
     const sx = clientX - r.left; const sy = clientY - r.top;
     const wx = (sx - this.camera.x) / this.camera.k; const wy = (sy - this.camera.y) / this.camera.k;
     const target = { x: sx - wx * zoom, y: sy - wy * zoom, k: zoom };
-    if (animate) this.animateCamera(target, 200); else this.setCamera(target.x, target.y, target.k);
+    if (animate) this.animateCamera(target, 200);
+    else { cancelAnimationFrame(this.cameraFrame); this.setCamera(target.x, target.y, target.k); }
+    return zoom;
   }
   zoomBy(factor) { const r = this.stageRect(); this.zoomAt(r.left + r.width / 2, r.top + r.height / 2, this.camera.k * factor, true); }
   zoomToBox(box, animate = true, padding = 80, maxZoom = 1.5) {
     const r = this.stageRect();
     if (!box || !r.width) return;
-    const k = Math.max(MIN_ZOOM, Math.min(maxZoom, Math.min((r.width - padding * 2) / Math.max(1, box.w), (r.height - padding * 2) / Math.max(1, box.h))));
+    const k = clampZoom(Math.min(maxZoom, Math.max(1, r.width - padding * 2) / Math.max(1, box.w), Math.max(1, r.height - padding * 2) / Math.max(1, box.h)));
     const target = { x: r.width / 2 - (box.x + box.w / 2) * k, y: r.height / 2 - (box.y + box.h / 2) * k, k };
-    if (animate) this.animateCamera(target, 320); else this.setCamera(target.x, target.y, target.k);
+    if (animate) this.animateCamera(target, 320);
+    else { cancelAnimationFrame(this.cameraFrame); this.setCamera(target.x, target.y, target.k); }
   }
   zoomToFit(animate = true) {
     const box = Board.union(this.doc.elements.map((el) => Board.bounds(el, this.lookup)));
-    if (!box) { const r = this.stageRect(); this.setCamera(r.width / 2, r.height / 2, 1); return; }
+    if (!box) { const r = this.stageRect(); cancelAnimationFrame(this.cameraFrame); this.setCamera(r.width / 2, r.height / 2, 1); return; }
     this.zoomToBox(box, animate, 80, 1);
   }
   zoomToSelection() { const box = Board.union(this.selected.map((el) => Board.bounds(el, this.lookup))); if (box) this.zoomToBox(box, true, 120, 2); }
@@ -570,6 +584,7 @@ export class BoardView {
   stats() { return { elements: this.doc.elements.length }; }
 
   destroy() {
+    this.prototype?.destroy();
     this.design?.destroy();
     this.input.destroy();
     if (this.editing) this.finishEdit(true);

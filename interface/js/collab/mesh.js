@@ -231,7 +231,7 @@ export class Mesh {
         }
         case 'ok': link.theyReady = true; this.maybeOpen(link); break;
         case 'no': throw new Error(`cet ordinateur a été refusé (${data.reason})`);
-        case 'asset-get': if (link.ready) this.project.assets.send(link, data.id).catch(() => {}); break;
+        case 'asset-get': if (link.ready) this.project.assets.send(link, data.id); break;
         case 'asset-part': if (link.ready) this.project.assets.receive(link, data).catch(() => {}); break;
         case 'm': if (link.ready) this.session.message(link.peer, data.m); break;
         case 'bye': this.drop(link.peer, 'bye'); break;
@@ -247,6 +247,7 @@ export class Mesh {
     link.path = 'direct';
     this.describePath(link);
     this.session.peerOpen({ id: link.peer, email: link.verified.email, role: link.verified.role, name: link.verified.name || link.theirHello.name });
+    this.project.assets.peerOpen(link);
     this.project.changed();
   }
   // Direct or through a relay: shown in the status details.
