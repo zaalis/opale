@@ -762,17 +762,32 @@ export class Input {
   dblclick(event) {
     const view = this.view;
     if (event.target.closest(PANELS) || event.target.closest('.b-editor, .design-control')) return;
-    const el = this.elementAt(event.target);
+    // The clicks of a double-click capture the pointer on the stage (to move
+    // what was clicked), so the browser aims the dblclick at the stage:
+    // what lies under the pointer is looked up instead.
+    const target = this.pointTarget(event);
+    if (target.closest('.b-editor')) return;
+    const el = this.elementAt(target);
     if (el) {
-      if (event.target.closest('[data-action]')) return;
+      if (target.closest('[data-action]')) return;
       if (el.locked) { toast('Élément verrouillé : déverrouillez-le pour le modifier (Ctrl+L).'); return; }
       view.select([el.id]);
-      view.editElement(el, event.target);
+      view.editElement(el, target);
       return;
     }
     if (view.readOnly) return;
     // Creating text is explicit (Text tool). Double-clicking empty space
     // must never leave an unexpected text box after finishing an edit.
+  }
+
+  // The deepest board element part under the pointer, whatever the event was aimed at.
+  pointTarget(event) {
+    if (this.elementAt(event.target) || event.target.closest('.b-editor')) return event.target;
+    for (const hit of document.elementsFromPoint(event.clientX, event.clientY)) {
+      if (hit.closest(PANELS)) return event.target;
+      if (hit.closest('.b-editor') || this.elementAt(hit)) return hit;
+    }
+    return event.target;
   }
 
   contextmenu(event) {
