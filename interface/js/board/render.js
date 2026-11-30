@@ -1,3 +1,4 @@
+import { Chromatic } from '../chromatic.js';
 import { renderDesignNode } from '../design/node.js';
 import { watchImage } from '../media-loading.js';
 // Opale — how each kind of moodboard element is drawn. Every element is a
@@ -122,6 +123,10 @@ const DRAW = {
     body.innerHTML = `<svg width="${el.w}" height="${el.h}" viewBox="0 0 ${el.w} ${el.h}" overflow="visible"><path class="b-hit" d="${d}" fill="${esc(s.color || '#1f2937')}" opacity="${highlighter ? 0.38 : s.opacity ?? 1}"${highlighter ? ' style="mix-blend-mode:multiply"' : ''}/></svg>`;
   },
 
+  chromatic(view, el, body) {
+    body.innerHTML = Chromatic.svg(el.data.colors);
+  },
+
   image(view, el, body) {
     body.className = 'b-body b-image';
     const file = el.data.file;
@@ -134,6 +139,24 @@ const DRAW = {
     const img = h('img', { src: fileUrl(file), alt: el.data.alt || Meta.baseName(file), draggable: false, decoding: 'async' });
     img.style.opacity = el.style.opacity ?? 1;
     body.append(img);
+    // Match the element bounds to the visible contained image, keeping its center.
+    const fitBounds = () => {
+      if (view.readOnly || el.locked || view.layer(el.layer)?.locked || !img.naturalWidth || !img.naturalHeight || view.byId.get(el.id) !== el) return;
+      view.fittedImages ||= new WeakSet();
+      if (view.fittedImages.has(el)) return;
+      view.fittedImages.add(el);
+      const scale = Math.min(el.w / img.naturalWidth, el.h / img.naturalHeight);
+      const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+      if (Math.abs(el.w - w) < 0.5 && Math.abs(el.h - h) < 0.5) return;
+      view.change(() => {
+        view.touch(el);
+        el.x += (el.w - w) / 2; el.y += (el.h - h) / 2;
+        el.w = w; el.h = h;
+        view.sync([el.id]);
+      }, 'Ajuster le cadre de l’image');
+    };
+    img.addEventListener('load', fitBounds, { once: true });
+    if (img.complete && img.naturalWidth) fitBounds();
     watchImage(img, { onError: () => {
       if (!body.contains(img)) return;
       body.innerHTML = `<div class="b-missing">${icon('image', 28)}<span>Image indisponible</span><button type="button" class="broken-dot" data-action="repair" title="Choisir une autre image"></button></div>`;

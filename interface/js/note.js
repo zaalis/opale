@@ -762,6 +762,7 @@ export class NoteView {
     const embeds = await Promise.all(paths.map((path, index) => embedFor(path, files[index])));
     if (!embeds.length) return;
     if (this.mode === 'live' && (options.target || !this.active)) { this.images.insertEmbeds(embeds, options.target || null); return; }
+    if (this.mode === 'rich' && this.rich) { this.rich.insertEmbeds(embeds, options.target?.range); return; }
     this.insertText(embeds.join(' '));
   }
 
@@ -784,12 +785,17 @@ export class NoteView {
 
   // Where files dropped at (x, y) would go in the live view, or null.
   dropTargetAt(x, y) {
-    if (this.mode !== 'live' || !this.loaded) return null;
+    if (!this.loaded) return null;
+    if (this.mode === 'rich' && this.rich) {
+      const range = document.caretRangeFromPoint(x, y);
+      return range && this.rich.el.contains(range.commonAncestorContainer) ? { range } : null;
+    }
+    if (this.mode !== 'live') return null;
     const box = this.scroller.getBoundingClientRect();
     if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
     return this.images.dropTarget(x, y);
   }
-  previewDrop(x, y) { const target = this.dropTargetAt(x, y); this.images.showCaret(target); return !!target; }
+  previewDrop(x, y) { const target = this.mode === 'live' ? this.dropTargetAt(x, y) : null; this.images.showCaret(target); return !!target; }
   clearDropPreview() { this.images.hideCaret(); }
 
   // "Insert an image": at `target` when given (right-click in the live view),
@@ -1158,9 +1164,12 @@ export class NoteView {
     if (missing && !event.target.closest('[data-embed-path]')) return showMenu(event.clientX, event.clientY, [{ label: 'Réparer l’image…', icon: 'image', run: () => this.repairLink(missing) }]);
     const link = event.target.closest('a.internal-link');
     const media = event.target.closest('img.embed-image[data-path], video.embed-video[data-path], audio.embed-audio[data-path]');
-    if (media && media.dataset.path) return showMenu(event.clientX, event.clientY, [
-      { label: 'Ouvrir dans un nouvel onglet', run: () => app.workspace.openPath(media.dataset.path, { newTab: true }) },
-      { label: media.matches('img') ? 'Télécharger l’image' : 'Télécharger le fichier', run: () => downloadFile(media.dataset.path) },
+    const img = event.target.closest('img.embed-image');
+    const palette = img && this.mode === 'rich' && !this.project?.readOnly ? this.images.richPaletteMenu(img) : [];
+    if (palette.length || media?.dataset.path) return showMenu(event.clientX, event.clientY, [
+      ...palette,
+      media && { label: 'Ouvrir dans un nouvel onglet', run: () => app.workspace.openPath(media.dataset.path, { newTab: true }) },
+      media && { label: media.matches('img') ? 'Télécharger l’image' : 'Télécharger le fichier', run: () => downloadFile(media.dataset.path) },
     ]);
     const selected = String(window.getSelection() || '');
     if (this.mode === 'rich' && this.rich) {

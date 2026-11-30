@@ -4,6 +4,7 @@
 // around it. Every change is written back to the Markdown, for instance
 // "![[photo.png|left|320]]", so the note stays a plain text file.
 import { app, bus, downloadFile, h, icon, Markdown, Meta, reportError, showMenu, toast } from './core.js';
+import { colorsFromImage, copyColors } from './chromatic.js';
 import { store } from './store.js';
 import { embedFor, uploadFile } from './editing.js';
 import { findLinks } from './links.js';
@@ -236,15 +237,16 @@ export class ImageLayer {
     if (!to.width || !from.width) return;
     const dx = from.left - to.left; const dy = from.top - to.top; const scale = from.width / to.width;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(scale - 1) < 0.01) return;
-    entry.img.style.transformOrigin = '0 0';
-    const animation = entry.img.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transform: 'none' }], { duration: 340, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+    const target = entry.img.closest('.chromatic-note-image') || entry.img;
+    target.style.transformOrigin = '0 0';
+    const animation = target.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transform: 'none' }], { duration: 340, easing: 'cubic-bezier(.2, .8, .2, 1)' });
     if (this.frame) { this.frame.animate([{ opacity: 0 }, { opacity: 0 }, { opacity: 1 }], { duration: 340 }); }
     if (this.toolbar) { this.toolbar.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 380, easing: 'cubic-bezier(.2, .8, .2, 1)' }); }
-    animation.onfinish = () => { entry.img.style.transformOrigin = ''; };
+    animation.onfinish = () => { target.style.transformOrigin = ''; };
   }
 
   maxWidth(entry) {
-    const container = entry.img.parentElement || entry.blockEl;
+    const container = entry.img.closest('.chromatic-note-image')?.parentElement || entry.img.parentElement || entry.blockEl;
     return Math.max(MIN_WIDTH, Math.floor((container || this.view.liveEl).clientWidth));
   }
 
@@ -344,7 +346,7 @@ export class ImageLayer {
     const ratio = rect.height ? rect.width / rect.height : 1;
     const max = this.maxWidth(entry);
     // A centred picture grows on both sides at once.
-    const factor = img.classList.contains('align-center') ? 2 : 1;
+    const factor = img.closest('.align-center') ? 2 : 1;
     const dirX = corner.endsWith('w') ? -1 : 1; const dirY = corner.startsWith('n') ? -1 : 1;
     let width = startWidth;
     handle.setPointerCapture(event.pointerId);
@@ -597,6 +599,57 @@ export class ImageLayer {
     return false;
   }
 
+  async setPalette(entry, side, update) {
+    const current = entry;
+    if (this.view.content.slice(current.start, current.end) !== current.raw) return;
+    const options = optionsOf(current.raw);
+    if (options.palette) { update({ paletteSide: side }); return; }
+    const path = this.view.path;
+    const content = this.view.content;
+    try {
+      const palette = await colorsFromImage(current.img);
+      if (path !== this.view.path || content !== this.view.content || this.view.active) {
+        toast('La note a changé pendant l’analyse. Réessayez.');
+        return;
+      }
+      update({ palette, paletteSide: side });
+    } catch (error) { reportError(error); }
+  }
+
+  paletteMenu(entry, update) {
+    const options = optionsOf(entry.raw);
+    return [
+      { label: 'Roue chromatique en bas à droite', checked: options.paletteSide === 'right', run: () => this.setPalette(entry, 'right', update) },
+      { label: 'Roue chromatique en bas à gauche', checked: options.paletteSide === 'left', run: () => this.setPalette(entry, 'left', update) },
+      options.palette && { label: 'Copier les couleurs (HEX et %)', run: () => copyColors(options.palette) },
+      options.palette && { label: 'Retirer la roue chromatique', run: () => update({ palette: null }) },
+    ];
+  }
+
+  richPaletteMenu(img) {
+    const view = this.view;
+    if (!view.rich?.el.contains(img) || img.closest('[data-embed-path]')) return [];
+    const images = [...view.rich.el.querySelectorAll('img.embed-image')].filter((item) => !item.closest('[data-embed-path]'));
+    const lines = view.lines();
+    const refs = Markdown.liveBlocks(view.content).flatMap((block) => {
+      if (['frontmatter', 'code'].includes(block.token.type)) return [];
+      const base = offsetOfLine(lines, block.start);
+      return findImages(lines.slice(block.start, block.end + 1).join('\n'), view.path)
+        .map((ref) => ({ ...ref, start: base + ref.start, end: base + ref.end }));
+    });
+    if (refs.length !== images.length) return [];
+    const ref = refs[images.indexOf(img)];
+    if (!ref) return [];
+    return this.paletteMenu({ ...ref, img }, (change) => {
+      const content = view.content;
+      if (content.slice(ref.start, ref.end) !== ref.raw) return;
+      const raw = Markdown.rewriteImage(ref.raw, change);
+      if (raw === ref.raw) return;
+      view.setContent(content.slice(0, ref.start) + raw + content.slice(ref.end), { step: true });
+      view.redraw();
+    });
+  }
+
   // ---------------------------------------------------------------- menu
   contextMenu(event) {
     const img = event.target.closest('img.embed-image');
@@ -610,6 +663,8 @@ export class ImageLayer {
     this.select(current);
     const start = current.start; const options = optionsOf(current.raw); const path = img.dataset.path;
     showMenu(event.clientX, event.clientY, [
+      ...this.paletteMenu(current, (change) => this.update(start, change)),
+      'separator',
       { label: 'Aligné sur le texte', checked: !options.align, icon: 'img-inline', run: () => this.update(start, { align: '' }) },
       { label: 'À gauche, texte autour', checked: options.align === 'left', icon: 'img-left', run: () => this.update(start, { align: 'left' }) },
       { label: 'Centrée', checked: options.align === 'center', icon: 'img-center', run: () => this.update(start, { align: 'center' }) },

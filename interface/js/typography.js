@@ -2,6 +2,7 @@ import { app, h, Markdown, reportError, toast, closeMenu } from './core.js';
 import { store } from './store.js';
 import { findEmbeds } from './links.js';
 import { uploadFile } from './editing.js';
+import { droppedImageUrl } from './drop-image.js';
 import { decorate } from './renderer.js';
 
 const Type = window.OpaleTypography;
@@ -151,7 +152,12 @@ export class RichNote {
       for (const node of nodes) {
         const embeds = findEmbeds(source);
         const media = [...node.querySelectorAll('img.embed-image,.embed')].filter(n => !n.parentElement.closest('.embed'));
-        media.forEach((n, i) => { if (embeds[i]) { this.preserved.set(n, { source: embeds[i].raw, inline: true }); n.contentEditable = 'false'; } });
+        media.forEach((n, i) => {
+          if (!embeds[i]) return;
+          const atom = n.closest('.chromatic-note-image') || n;
+          this.preserved.set(atom, { source: embeds[i].raw, inline: true });
+          atom.contentEditable = 'false';
+        });
         this.preserved.set(node, { source, html: node.outerHTML, locked: protectedBlock });
         this.el.append(node);
       }
@@ -181,10 +187,43 @@ export class RichNote {
     this.el.addEventListener('paste', e => this.paste(e));
     this.el.addEventListener('drop', e => {
       // Browser HTML drops must pass through the same inert conversion.
+      if (droppedImageUrl(e.dataTransfer)) return;
       if (e.dataTransfer?.getData('text/html')) { e.preventDefault(); this.insertHTML(e.dataTransfer.getData('text/html')); }
     });
     for (const name of ['keyup', 'pointerup', 'input']) this.el.addEventListener(name, () => { this.remember(); view.typebar?.update(); });
   }
+  insertEmbeds(embeds, dropRange) {
+    const source = dropRange || this.bookmark;
+    const range = source && this.el.contains(source.commonAncestorContainer) ? source.cloneRange() : document.createRange();
+    if (!source || !this.el.contains(source.commonAncestorContainer)) range.selectNodeContents(this.el);
+    range.collapse(false);
+    const start = range.startContainer;
+    const atom = (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement)?.closest('[contenteditable="false"]');
+    if (atom && this.el.contains(atom)) range.setStartAfter(atom);
+
+    const fragment = document.createDocumentFragment();
+    const ctx = store.renderContext(this.view.path);
+    for (const embed of embeds) {
+      fragment.append(document.createTextNode(' '));
+      const rendered = h('div', { html: Markdown.renderInline(embed, ctx) });
+      for (const node of [...rendered.children]) {
+        node.contentEditable = 'false';
+        this.preserved.set(node, { source: embed, inline: true });
+      }
+      fragment.append(...rendered.childNodes);
+    }
+    fragment.append(document.createTextNode(' '));
+    const last = fragment.lastChild;
+    range.insertNode(fragment);
+    range.setStartAfter(last);
+    range.collapse(true);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    decorate(this.el);
+    this.changed({ step: true });
+  }
+
   changed(options = {}) { this.view.setContent(htmlToMarkdown(this.el, this.preserved), { step: !!(options.step || this.actionStep) }); this.remember(); }
   remember() { const s = getSelection(); if (s.rangeCount && this.el.contains(s.anchorNode) && this.el.contains(s.focusNode)) this.bookmark = s.getRangeAt(0).cloneRange(); }
   restore() {

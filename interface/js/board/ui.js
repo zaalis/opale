@@ -1,3 +1,4 @@
+import { colorsFromImage, copyColors } from '../chromatic.js';
 import { fontCatalog } from '../typography.js';
 import { importPresentation, isPresentation } from './document-import.js';
 // Moodboard controls. All document edits use the view's transactions.
@@ -120,7 +121,7 @@ export class BoardUi {
     this.inspector.append(button('Modifier', () => v.editElement(el)), iconButton('copy', 'Dupliquer', () => v.input.duplicate(v.selected, 32, true)), iconButton('pin', el.locked ? 'Déverrouiller' : 'Verrouiller', () => this.toggleLock()), iconButton('trash', 'Supprimer la sélection', () => v.change(() => v.remove(v.selected.filter((item) => !item.locked).map((item) => item.id)))));
   }
   style(field, value) { const v = this.view; v.change(() => { for (const el of v.selected.filter((el) => !el.locked)) { v.touch(el); el.style[field] = value; Board.normalize(el); } }); }
-  group(join) { const v = this.view; const id = join ? Board.newId() : ''; v.change(() => { for (const el of v.selected.filter((el) => !el.locked)) { v.touch(el); el.group = id; } }); }
+  group(join) { const v = this.view; const id = join ? Board.newId() : ''; v.change(() => { for (const el of v.selected.filter((el) => !el.locked && !Board.isChromaticPair(el.group))) { v.touch(el); el.group = id; } }); }
   toggleLock() { const v = this.view; const locked = !v.selected.every((el) => el.locked); v.change(() => { for (const el of v.selected) { v.touch(el); el.locked = locked; } }); }
   order(mode) {
     const v = this.view;
@@ -134,17 +135,69 @@ export class BoardUi {
       v.syncOrder();
     });
   }
+  async addChromatic(image) {
+    const v = this.view;
+    const existing = () => v.doc.elements.find((item) => item.kind === 'chromatic' && item.data.imageId === image.id);
+    if (v.readOnly || existing()) return;
+    const file = image.data.file;
+    try {
+      const colors = await colorsFromImage(v.nodeOf(image.id)?.querySelector('.b-image img'));
+      if (v.readOnly || v.byId.get(image.id) !== image || image.data.file !== file || existing()) return;
+      const wheel = Board.create('chromatic', {
+        x: image.x + image.w + 16, y: image.y + Math.max(0, image.h - 200),
+        layer: image.layer, data: { imageId: image.id, colors },
+      });
+      this.addElements([wheel]);
+      const stage = v.stageRect();
+      const limit = v.toScreen(wheel.x + wheel.w, wheel.y + wheel.h);
+      if (limit.x > stage.right || limit.y > stage.bottom) {
+        const bounds = Board.union([Board.bounds(image), Board.bounds(wheel)]);
+        v.zoomToBox(bounds, true, Math.min(56, stage.width / 8, stage.height / 8), v.camera.k);
+      }
+    } catch (error) { reportError(error); }
+  }
+
+  chromaticMenu(el) {
+    if (!el || !['image', 'chromatic'].includes(el.kind)) return [];
+    const v = this.view;
+    const wheel = el.kind === 'chromatic' ? el : v.doc.elements.find((item) => item.kind === 'chromatic' && item.data.imageId === el.id);
+    const image = el.kind === 'image' ? el : v.byId.get(el.data.imageId);
+    const paired = Board.isChromaticPair(el.group);
+    const editable = (item) => item && !item.locked && !v.layer(item.layer).locked;
+    const bothSelected = image && wheel && v.selection.size === 2 && v.selection.has(image.id) && v.selection.has(wheel.id);
+    const setPair = (group) => v.change(() => {
+      for (const item of [image, wheel]) { v.touch(item); item.group = group; }
+      if (group) wheel.layer = image.layer;
+    });
+    return [
+      image && !wheel && { label: 'Ajouter une roue chromatique', disabled: v.readOnly || !editable(image), run: () => this.addChromatic(image) },
+      wheel && { label: 'Copier les couleurs (HEX et %)', run: () => copyColors(wheel.data.colors) },
+      bothSelected && !paired && !image.group && !wheel.group && {
+        label: 'Verrouiller l’image et la roue ensemble',
+        disabled: v.readOnly || !editable(image) || !editable(wheel),
+        run: () => setPair('chromatic:' + Board.newId()),
+      },
+      paired && image && wheel && {
+        label: 'Déverrouiller l’image et la roue',
+        disabled: v.readOnly || !editable(image) || !editable(wheel),
+        run: () => { setPair(''); v.select([el.id]); },
+      },
+      paired && (!image || !wheel) && { label: 'Dissocier la roue chromatique', disabled: v.readOnly || !editable(el), run: () => v.change(() => { v.touch(el); el.group = ''; }) },
+    ];
+  }
+
   contextMenu(event, el) {
     const v = this.view;
     const widget = el && WIDGETS[el.kind];
     showMenu(event.clientX, event.clientY, [
+      ...this.chromaticMenu(el),
       ...(widget && widget.menu ? widget.menu(v, el, event.target) || [] : []),
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Ouvrir le fichier', run: () => this.openElement(el) },
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Télécharger le fichier', run: () => downloadFile(el.data.file) },
-      el && { label: 'Modifier', run: () => v.editElement(el), disabled: v.readOnly },
+      el && el.kind !== 'chromatic' && { label: 'Modifier', run: () => v.editElement(el), disabled: v.readOnly },
       el && { label: 'Dupliquer', run: () => v.input.duplicate(v.selected, 32, true), disabled: v.readOnly },
-      el && { label: 'Grouper', run: () => this.group(true), disabled: v.readOnly },
-      el && { label: 'Dégrouper', run: () => this.group(false), disabled: v.readOnly },
+      el && !v.selected.some((item) => Board.isChromaticPair(item.group)) && { label: 'Grouper', run: () => this.group(true), disabled: v.readOnly },
+      el && !v.selected.some((item) => Board.isChromaticPair(item.group)) && { label: 'Dégrouper', run: () => this.group(false), disabled: v.readOnly },
       el && { label: el.locked ? 'Déverrouiller' : 'Verrouiller', run: () => this.toggleLock(), disabled: v.readOnly },
       el && { label: 'Premier plan', run: () => this.order('front'), disabled: v.readOnly },
       el && { label: 'Arrière-plan', run: () => this.order('back'), disabled: v.readOnly },

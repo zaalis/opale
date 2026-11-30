@@ -18,6 +18,8 @@
 #include <wrl.h>
 #include "WebView2.h"
 #include <string>
+#include <algorithm>
+#include <iterator>
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -43,6 +45,14 @@ static const wchar_t* INSTANCE_MUTEX = L"Local\\OpaleDesktopShell";
 
 static ComPtr<ICoreWebView2Controller> g_controller;
 static ComPtr<ICoreWebView2>           g_webview;
+static ComPtr<ICoreWebView2Controller> g_pinterestController;
+static ComPtr<ICoreWebView2>           g_pinterest;
+static HWND                            g_pinterestHost = nullptr;
+static HWND                            g_pinterestDivider = nullptr;
+static int                             g_pinterestWidth = 0;
+static bool                            g_pinterestOpen = false;
+static bool                            g_pinterestLoading = false;
+static constexpr wchar_t PINTEREST_HOME[] = L"https://www.pinterest.com/";
 static HANDLE                          g_job = nullptr;
 static std::wstring                    g_origin;   // http://127.0.0.1:<port>
 static DWORD                           g_serverPid = 0;   // the server this shell started, if any
@@ -215,10 +225,225 @@ static bool RestorePlacement(HWND hwnd) {
     return SetWindowPlacement(hwnd, &placement) != 0;
 }
 
+static void ResizeWebViews(HWND hwnd);
+static LRESULT CALLBACK PinterestDividerProc(HWND divider, UINT msg, WPARAM w, LPARAM l) {
+    HWND parent = GetParent(divider);
+    switch (msg) {
+    case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, IDC_SIZEWE)); return TRUE;
+    case WM_LBUTTONDOWN: SetCapture(divider); return 0;
+    case WM_MOUSEMOVE:
+        if (GetCapture() == divider && (w & MK_LBUTTON)) {
+            POINT p; GetCursorPos(&p); ScreenToClient(parent, &p);
+            RECT r; GetClientRect(parent, &r);
+            const int dpi = GetDpiForWindow(parent);
+            const int minimum = std::min(static_cast<int>(r.right / 2), MulDiv(240, dpi, 96));
+            const int maximum = std::max(minimum, static_cast<int>(r.right - MulDiv(200, dpi, 96)));
+            g_pinterestWidth = std::clamp(static_cast<int>(r.right - p.x), minimum, maximum);
+            ResizeWebViews(parent);
+        }
+        return 0;
+    case WM_LBUTTONUP: if (GetCapture() == divider) ReleaseCapture(); return 0;
+    }
+    return DefWindowProcW(divider, msg, w, l);
+}
+
+static void ResizeWebViews(HWND hwnd) {
+    RECT content;
+    GetClientRect(hwnd, &content);
+    if (g_pinterestController && g_pinterestOpen) {
+        RECT panel = content;
+        const int defaultWidth = std::min(content.right * 42 / 100, static_cast<LONG>(MulDiv(530, GetDpiForWindow(hwnd), 96)));
+        const int width = g_pinterestWidth ? std::min(g_pinterestWidth, static_cast<int>(std::max(1L, content.right - MulDiv(200, GetDpiForWindow(hwnd), 96)))) : defaultWidth;
+        const int dividerWidth = MulDiv(8, GetDpiForWindow(hwnd), 96);
+        panel.left = content.right - width;
+        content.right = std::max(0L, panel.left - dividerWidth);
+        if (g_pinterestDivider) MoveWindow(g_pinterestDivider, content.right, panel.top, panel.left - content.right, panel.bottom - panel.top, TRUE);
+        MoveWindow(g_pinterestHost, panel.left, panel.top, panel.right - panel.left, panel.bottom - panel.top, TRUE);
+        RECT local;
+        GetClientRect(g_pinterestHost, &local);
+        g_pinterestController->put_Bounds(local);
+    }
+    if (g_controller) g_controller->put_Bounds(content);
+}
+
+static bool IsPinterestUri(const std::wstring& uri) {
+    constexpr size_t hostStart = 8;
+    if (uri.rfind(L"https://", 0) != 0) return false;
+    const std::wstring host = uri.substr(hostStart, uri.find_first_of(L"/?#", hostStart) - hostStart);
+    constexpr wchar_t suffix[] = L".pinterest.com";
+    const size_t length = std::size(suffix) - 1;
+    return host == L"pinterest.com" || (host.size() > length && host.compare(host.size() - length, length, suffix) == 0);
+}
+
+static bool IsGoogleSignInUri(const std::wstring& uri) {
+    constexpr wchar_t origin[] = L"https://accounts.google.com";
+    const size_t length = std::size(origin) - 1;
+    return uri.compare(0, length, origin) == 0 &&
+        (uri.size() == length || uri[length] == L'/' || uri[length] == L'?' || uri[length] == L'#');
+}
+
+static void SetPinterestOpen(HWND hwnd, bool open) {
+    g_pinterestOpen = open;
+    ResizeWebViews(hwnd);
+    if (g_pinterestHost) ShowWindow(g_pinterestHost, open ? SW_SHOWNA : SW_HIDE);
+    if (g_pinterestDivider) ShowWindow(g_pinterestDivider, open ? SW_SHOWNA : SW_HIDE);
+    if (g_pinterestController) g_pinterestController->put_IsVisible(open);
+    if (g_webview) g_webview->PostWebMessageAsString(open ? L"pinterest:open" : L"pinterest:closed");
+}
+
+static void PinterestFailed(HWND hwnd) {
+    g_pinterestLoading = false;
+    if (g_pinterestController) g_pinterestController->Close();
+    g_pinterest.Reset();
+    g_pinterestController.Reset();
+    if (g_pinterestHost) DestroyWindow(g_pinterestHost);
+    if (g_pinterestDivider) DestroyWindow(g_pinterestDivider);
+    g_pinterestHost = nullptr;
+    g_pinterestDivider = nullptr;
+    SetPinterestOpen(hwnd, false);
+    if (g_webview) g_webview->PostWebMessageAsString(L"pinterest:error");
+}
+
+static void HandlePinterestCommand(HWND hwnd, ICoreWebView2* sender, const std::wstring& command) {
+    if (command == L"pinterest:state") {
+        sender->PostWebMessageAsString(g_pinterestOpen ? L"pinterest:open" : L"pinterest:closed");
+        return;
+    }
+    if (command == L"pinterest:close") {
+        SetPinterestOpen(hwnd, false);
+        return;
+    }
+    if (command != L"pinterest:toggle") {
+        if (!g_pinterest || !g_pinterestOpen) return;
+        if (command == L"pinterest:back") g_pinterest->GoBack();
+        if (command == L"pinterest:home") g_pinterest->Navigate(PINTEREST_HOME);
+        if (command == L"pinterest:reload") g_pinterest->Reload();
+        return;
+    }
+    if (g_pinterestLoading) return;
+    if (g_pinterestController) { SetPinterestOpen(hwnd, !g_pinterestOpen); return; }
+
+    ComPtr<ICoreWebView2_2> view2;
+    ComPtr<ICoreWebView2Environment> environment;
+    ComPtr<ICoreWebView2Environment10> profiles;
+    ComPtr<ICoreWebView2ControllerOptions> options;
+    if (FAILED(sender->QueryInterface(IID_PPV_ARGS(&view2))) ||
+        FAILED(view2->get_Environment(&environment)) || FAILED(environment.As(&profiles)) ||
+        FAILED(profiles->CreateCoreWebView2ControllerOptions(&options)) ||
+        FAILED(options->put_ProfileName(L"Pinterest"))) {
+        PinterestFailed(hwnd);
+        return;
+    }
+
+    g_pinterestHost = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        0, 0, 0, 0, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_pinterestHost) { PinterestFailed(hwnd); return; }
+    WNDCLASSW dividerClass = {};
+    dividerClass.lpfnWndProc = PinterestDividerProc;
+    dividerClass.hInstance = GetModuleHandleW(nullptr);
+    dividerClass.hCursor = LoadCursor(nullptr, IDC_SIZEWE);
+    dividerClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DSHADOW + 1);
+    dividerClass.lpszClassName = L"OpalePinterestDivider";
+    RegisterClassW(&dividerClass);
+    g_pinterestDivider = CreateWindowExW(0, dividerClass.lpszClassName, nullptr, WS_CHILD,
+        0, 0, 0, 0, hwnd, nullptr, dividerClass.hInstance, nullptr);
+    if (!g_pinterestDivider) { PinterestFailed(hwnd); return; }
+    g_pinterestLoading = true;
+    HRESULT started = profiles->CreateCoreWebView2ControllerWithOptions(g_pinterestHost, options.Get(),
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [hwnd](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                g_pinterestLoading = false;
+                if (!IsWindow(hwnd)) { if (controller) controller->Close(); return S_OK; }
+                if (FAILED(result) || !controller) { PinterestFailed(hwnd); return S_OK; }
+                g_pinterestController = controller;
+                controller->put_ZoomFactor(0.8);
+                controller->put_IsVisible(FALSE);
+                if (FAILED(controller->get_CoreWebView2(&g_pinterest))) { PinterestFailed(hwnd); return S_OK; }
+
+                ComPtr<ICoreWebView2Settings> settings;
+                if (SUCCEEDED(g_pinterest->get_Settings(&settings))) {
+                    settings->put_IsWebMessageEnabled(FALSE);
+                    settings->put_AreHostObjectsAllowed(FALSE);
+                }
+                EventRegistrationToken token{};
+                g_pinterest->add_NavigationStarting(
+                    Callback<ICoreWebView2NavigationStartingEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                            LPWSTR raw = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&raw)) && raw) {
+                                const std::wstring url(raw);
+                                CoTaskMemFree(raw);
+                                if (!IsPinterestUri(url) && !IsGoogleSignInUri(url)) {
+                                    args->put_Cancel(TRUE);
+                                    BOOL userInitiated = FALSE;
+                                    args->get_IsUserInitiated(&userInitiated);
+                                    if (userInitiated && url.rfind(L"https://", 0) == 0) OpenExternally(url);
+                                }
+                            }
+                            return S_OK;
+                        }).Get(), &token);
+                g_pinterest->add_NewWindowRequested(
+                    Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [](ICoreWebView2* view, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                            BOOL userInitiated = FALSE;
+                            args->get_IsUserInitiated(&userInitiated);
+                            LPWSTR raw = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&raw)) && raw) {
+                                const std::wstring url(raw);
+                                CoTaskMemFree(raw);
+                                // Let WebView2 create the Google popup so its opener and
+                                // Pinterest's authentication callback remain connected.
+                                if (IsGoogleSignInUri(url)) return S_OK;
+                                args->put_Handled(TRUE);
+                                if (userInitiated && IsPinterestUri(url)) view->Navigate(url.c_str());
+                                else if (userInitiated && url.rfind(L"https://", 0) == 0) OpenExternally(url);
+                            } else {
+                                args->put_Handled(TRUE);
+                            }
+                            return S_OK;
+                        }).Get(), &token);
+                g_pinterest->add_PermissionRequested(
+                    Callback<ICoreWebView2PermissionRequestedEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+                            return args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        }).Get(), &token);
+
+                // Ensure Chromium transfers the media URL even when the pin is also a link.
+                HRESULT script = g_pinterest->AddScriptToExecuteOnDocumentCreated(LR"JS(
+                    if (window.top === window && (location.hostname === 'pinterest.com' || location.hostname.endsWith('.pinterest.com'))) {
+                        window.addEventListener('dragstart', (event) => {
+                            const image = event.target.closest?.('img') || document.elementFromPoint(event.clientX, event.clientY)?.closest('img');
+                            const source = image?.currentSrc || image?.src || '';
+                            if (!/^https:\/\/i\.pinimg\.com\//i.test(source) || !event.dataTransfer) return;
+                            event.stopImmediatePropagation();
+                            event.dataTransfer.setData('text/uri-list', source);
+                            event.dataTransfer.setData('text/plain', source);
+                            event.dataTransfer.effectAllowed = 'copy';
+                        }, true);
+                    }
+                )JS", Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                    [hwnd](HRESULT result, LPCWSTR) -> HRESULT {
+                        g_pinterestLoading = false;
+                        if (!IsWindow(hwnd) || !g_pinterest) return S_OK;
+                        if (FAILED(result) || FAILED(g_pinterest->Navigate(PINTEREST_HOME))) PinterestFailed(hwnd);
+                        else SetPinterestOpen(hwnd, true);
+                        return S_OK;
+                    }).Get());
+                if (FAILED(script)) PinterestFailed(hwnd);
+                else g_pinterestLoading = true;
+                return S_OK;
+            }).Get());
+    if (FAILED(started)) PinterestFailed(hwnd);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SIZE:
-        if (g_controller) { RECT rc; GetClientRect(hwnd, &rc); g_controller->put_Bounds(rc); }
+        ResizeWebViews(hwnd);
+        return 0;
+    case WM_MOVE:
+        if (g_controller) g_controller->NotifyParentWindowPositionChanged();
+        if (g_pinterestController) g_pinterestController->NotifyParentWindowPositionChanged();
         return 0;
     case WM_SETFOCUS:
         if (g_controller) g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -233,6 +458,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (g_pinterestController) g_pinterestController->Close();
+        g_pinterest.Reset();
+        g_pinterestController.Reset();
         if (g_controller) g_controller->Close();
         g_webview.Reset();
         g_controller.Reset();
@@ -250,7 +478,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(WINDOW_CLASS, nullptr);
         if (existing) {
-            if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
+            if (IsIconic(existing) || !IsWindowVisible(existing)) ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);
         }
         return 0;
@@ -418,6 +646,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                 Callback<ICoreWebView2WindowCloseRequestedEventHandler>(
                                     [hwnd](ICoreWebView2*, IUnknown*) -> HRESULT { PostMessageW(hwnd, WM_CLOSE, 0, 0); return S_OK; }).Get(), &token);
 
+                            g_webview->add_WebMessageReceived(
+                                Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                    [hwnd](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                        LPWSTR source = nullptr;
+                                        if (FAILED(args->get_Source(&source)) || !source) return S_OK;
+                                        const bool own = IsAppUri(source);
+                                        CoTaskMemFree(source);
+                                        if (!own) return S_OK;
+                                        LPWSTR value = nullptr;
+                                        if (SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
+                                            const std::wstring command(value);
+                                            CoTaskMemFree(value);
+                                            HandlePinterestCommand(hwnd, sender, command);
+                                        }
+                                        return S_OK;
+                                    }).Get(), &token);
                             g_webview->Navigate(g_origin.c_str());
                             g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                             return S_OK;

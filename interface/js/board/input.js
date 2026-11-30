@@ -108,7 +108,8 @@ export class Input {
       event.preventDefault();
       if (view.doc.vote && view.doc.vote.active && el.kind !== 'connector') { this.vote(el, event); return; }
       if (event.shiftKey || event.ctrlKey || event.metaKey) {
-        if (view.selection.has(el.id)) { const next = new Set(view.selection); next.delete(el.id); view.select(next); }
+        if (view.selection.has(el.id)) { const group = Board.isChromaticPair(el.group) && el.group;
+          view.select(view.selected.filter((item) => item.id !== el.id && (!group || item.group !== group)).map((item) => item.id)); }
         else view.select([el.id], true);
         return;
       }
@@ -270,7 +271,7 @@ export class Input {
       view.ui.showGuides([]);
       if (!items) {
         // A click on an element of a group already selected picks it alone.
-        if (!moved && first && first.group && view.selection.size > 1 && !e.shiftKey) view.select([first.id]);
+        if (!moved && first && first.group && !Board.isChromaticPair(first.group) && view.selection.size > 1 && !e.shiftKey) view.select([first.id]);
         return;
       }
       if (cancelled) { view.history.cancel(); view.reindex(); view.sync(); return; }
@@ -881,7 +882,11 @@ export class Input {
     const out = [];
     for (const item of list) {
       const el = Board.create(item.kind, { ...item, id: map.get(item.id) });
-      if (el.group) { if (!groups.has(el.group)) groups.set(el.group, Board.newId()); el.group = groups.get(el.group); }
+      if (el.group) {
+        if (!groups.has(el.group)) groups.set(el.group, (Board.isChromaticPair(el.group) ? 'chromatic:' : '') + Board.newId());
+        el.group = groups.get(el.group);
+      }
+      if (el.kind === 'chromatic') el.data.imageId = map.get(el.data.imageId) || '';
       if (!view.doc.layers.some((layer) => layer.id === el.layer)) el.layer = 'base';
       if (el.kind === 'connector') {
         for (const end of [el.from, el.to]) {

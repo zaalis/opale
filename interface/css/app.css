@@ -132,6 +132,17 @@ body.resizing .sidebar, body.resizing .resizer { transition: none !important; }
 .sidebar.is-collapsed { width: 0 !important; opacity: 0; pointer-events: none; }
 .sidebar.left.is-collapsed { border-right-width: 0; }
 .sidebar.right.is-collapsed { border-left-width: 0; }
+.sidebar .pinterest-tab.active { color: #ec4260; }
+.pinterest-open .sidebar.right { transition: none; width: 46px !important; opacity: 1; pointer-events: auto; border-left-width: 1px; }
+.pinterest-open .sidebar.right .sidebar-tabs { flex-direction: column; }
+.pinterest-open :is(.sidebar.right .sidebar-body, .resizer.right) { display: none; }
+@media (max-width: 920px) {
+  .pinterest-open :is(.sidebar.left, .resizer.left) { display: none; }
+}
+.pinterest-controls { display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; }
+.pinterest-controls[hidden] { display: none; }
+
+
 .sidebar-tabs { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .sidebar-tab.active { color: var(--accent); background: var(--accent-softer); }
 .sidebar-body { flex: 1; min-height: 0; display: flex; }

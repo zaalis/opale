@@ -1,7 +1,7 @@
 import { installUpdater } from './updater.js';
 // Opale — window frame: ribbon, the two resizable side bars with their tabs,
 // the central area and the status bar.
-import { app, bus, debounce, h, icon, iconButton } from './core.js';
+import { app, bus, debounce, h, icon, iconButton, toast } from './core.js';
 import { store } from './store.js';
 import { syncUi } from './sync.js';
 
@@ -26,6 +26,32 @@ export const layout = {
   init(root) {
     this.sides = { left: buildSide('left', LEFT_TABS), right: buildSide('right', RIGHT_TABS) };
     this.main = h('main.main');
+    const webview = window.chrome?.webview;
+    const pinterest = iconButton('pinterest', 'Pinterest', () => {
+      if (webview) webview.postMessage('pinterest:toggle');
+      else window.open('https://www.pinterest.com/', '_blank', 'noopener,noreferrer');
+    }, '.sidebar-tab.pinterest-tab');
+    pinterest.setAttribute('aria-pressed', 'false');
+    const toolbar = h('div.pinterest-controls', { hidden: true, role: 'toolbar', 'aria-label': 'Navigation Pinterest' },
+      iconButton('arrow-left', 'Retour sur Pinterest', () => webview.postMessage('pinterest:back')),
+      iconButton('home', 'Accueil Pinterest', () => webview.postMessage('pinterest:home')),
+      iconButton('refresh', 'Actualiser Pinterest', () => webview.postMessage('pinterest:reload')));
+    const right = this.sides.right.el;
+    right.querySelector('.sidebar-tabs').append(pinterest);
+    right.querySelector('.sidebar-tabs').after(toolbar);
+    webview?.addEventListener('message', ({ data }) => {
+      if (data === 'pinterest:error') toast('Impossible d’ouvrir Pinterest dans Opale.', { kind: 'error' });
+      if (data !== 'pinterest:open' && data !== 'pinterest:closed') return;
+      const open = data === 'pinterest:open';
+      pinterest.classList.toggle('active', open);
+      pinterest.setAttribute('aria-pressed', String(open));
+      toolbar.hidden = !open;
+      this.pinterestOpen = open;
+      this.apply();
+      document.body.classList.toggle('pinterest-open', open);
+      this.notify?.();
+    });
+    webview?.postMessage('pinterest:state');
     this.vaultName = h('span.vault-name');
     this.sides.left.el.append(h('div.vault-footer',
       h('button.vault-switch', { type: 'button', title: 'Changer de coffre', onClick: () => app.commands.run('vault:switch') }, h('span', { html: icon('vault', 16) }), this.vaultName),
@@ -84,20 +110,23 @@ export const layout = {
       this.resizers[name].classList.toggle('is-collapsed', !side.open);
       for (const [key, pane] of Object.entries(side.panes)) {
         pane.hidden = key !== side.tab;
-        side.buttons[key].classList.toggle('active', key === side.tab);
-        side.buttons[key].setAttribute('aria-selected', String(key === side.tab));
+        const active = key === side.tab && !(name === 'right' && this.pinterestOpen);
+        side.buttons[key].classList.toggle('active', active);
+        side.buttons[key].setAttribute('aria-selected', String(active));
       }
     }
   },
 
   show(side, tab) {
     const target = this.sides[side];
+    if (side === 'right' && this.pinterestOpen) window.chrome.webview.postMessage('pinterest:close');
     if (tab && target.panes[tab]) target.tab = tab;
     target.open = true;
     this.apply(); this.notify();
     if (app.workspace.persist) app.workspace.persist();
   },
   toggle(side) {
+    if (side === 'right' && this.pinterestOpen) { window.chrome.webview.postMessage('pinterest:close'); return; }
     this.sides[side].open = !this.sides[side].open;
     this.apply(); this.notify();
     app.workspace.persist();
