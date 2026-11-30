@@ -134,6 +134,26 @@ test('MCP: handshake, notifications and tool list', async () => {
   assert.equal((await rpc('nope', {})).body.error.code, -32601);
 });
 
+test('MCP: structured note tools inspect and safely update sections and tasks', async () => {
+  const list = await rpc('tools/list', {});
+  const names = list.body.result.tools.map(tool => tool.name);
+  for (const name of ['note_metadata','note_outline','read_note_section','read_notes','list_tasks','set_task_status','replace_note_section','get_note_properties','list_bookmarks','file_info','list_orphan_notes','list_unresolved_links','list_recent_notes']) assert.ok(names.includes(name), name);
+  await call('write_note', {path:'MCP-test',content:'# Plan\n- [ ] Faire\n\n## Détail\nAncien\n\n# Suite\nConservé\n'});
+  const tasks = JSON.parse((await call('list_tasks',{path:'MCP-test'})).text);
+  assert.equal(tasks.tasks[0].line,2);
+  assert.equal((await call('set_task_status',{path:'MCP-test',line:2,done:true,expected_text:'incorrect'})).isError,true);
+  assert.equal((await call('set_task_status',{path:'MCP-test',line:2,done:true,expected_text:'Faire'})).isError,false);
+  const section = JSON.parse((await call('read_note_section',{path:'MCP-test',heading:'Détail'})).text);
+  assert.match(section.content,/Ancien/);
+  assert.equal((await call('replace_note_section',{path:'MCP-test',heading:'Détail',content:'Nouveau',base_mtime:0})).isError,true);
+  assert.equal((await call('replace_note_section',{path:'MCP-test',heading:'Détail',content:'Nouveau',base_mtime:section.mtime})).isError,false);
+  const content=fs.readFileSync(path.join(vaultRoot,'MCP-test.md'),'utf8');
+  assert.match(content,/- \[x\] Faire/); assert.match(content,/Nouveau\n\n# Suite\nConservé/);
+  assert.equal((await call('note_metadata',{path:'../secret'})).isError,true);
+  assert.equal((await call('read_notes',{paths:['MCP-test','inexistant']})).isError,false);
+  await call('delete',{path:'MCP-test',permanent:true});
+});
+
 test('MCP: an assistant can read, write, edit and reorganise the vault', async () => {
   assert.match((await call('read_note', { path: 'idée' })).text, /^Chemin : Idée\.md · \d+ mots · étiquettes : #idée\n\n---\ntags: \[idée\]/);
   assert.match((await call('list_files', {})).text, /Projets\/\nAccueil\.md\nIdée\.md/);

@@ -139,6 +139,24 @@ const DRAW = {
     const img = h('img', { src: fileUrl(file), alt: el.data.alt || Meta.baseName(file), draggable: false, decoding: 'async' });
     img.style.opacity = el.style.opacity ?? 1;
     body.append(img);
+    for (const [index, annotation] of (el.data.annotations || []).entries()) {
+      const pin = h('button.b-annotation-pin', { type:'button', 'aria-label': `Annotation ${index + 1}`, title: `Annotation ${index + 1}` }, String(index + 1));
+      const field = h('textarea.b-annotation-text', { 'aria-label': `Texte de l’annotation ${index + 1}`, value: annotation.text, readOnly: view.readOnly || el.locked || !!view.layer(el.layer)?.locked });
+      const wrapper = h('div.b-annotation', { style: { left: `${annotation.x * 100}%`, top: `${annotation.y * 100}%` } }, pin, h('div.b-annotation-card', field));
+      wrapper.addEventListener('pointerdown', event => event.stopPropagation());
+      wrapper.addEventListener('dblclick', event => event.stopPropagation());
+      field.addEventListener('keydown', event => { event.stopPropagation(); if (event.key === 'Escape') { field.value = annotation.text; field.blur(); } });
+      field.addEventListener('blur', () => {
+        const text = field.value.trim();
+        if (field.readOnly || text === annotation.text || view.byId.get(el.id) !== el) return;
+        view.mutate(el, data => {
+          const item = data.annotations.find(entry => entry.id === annotation.id);
+          if (!item) return;
+          if (text) item.text = text; else data.annotations = data.annotations.filter(entry => entry.id !== annotation.id);
+        });
+      });
+      body.append(wrapper);
+    }
     // Match the element bounds to the visible contained image, keeping its center.
     const fitBounds = () => {
       if (view.readOnly || el.locked || view.layer(el.layer)?.locked || !img.naturalWidth || !img.naturalHeight || view.byId.get(el.id) !== el) return;

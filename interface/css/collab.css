@@ -108,3 +108,5 @@
 .collab-pick-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 5px; text-align: left; color: var(--text-1); }
 .collab-pick-item:hover { background: var(--bg-3); color: var(--text-0); }
 .collab-pick-item.is-current { color: var(--accent); }
+.collab-pin-separator { height: 1px; margin: 6px 12px; background: var(--border); }
+.collab-pinned { color: var(--accent); font-size: 8px; margin-inline: 4px; }

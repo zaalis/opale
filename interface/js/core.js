@@ -274,10 +274,11 @@ export function showMenu(x, y, items, anchor = null) {
   if (first) first.focus({ preventScroll: true });
   return menu;
 }
-document.addEventListener('mousedown', (event) => { if (openMenu && !openMenu.contains(event.target) && !menuAnchor?.contains(event.target)) closeMenu(); }, true);
+// Board interactions cancel pointerdown, which can suppress the later mousedown.
+document.addEventListener('pointerdown', (event) => { if (openMenu && !openMenu.contains(event.target) && !menuAnchor?.contains(event.target)) closeMenu(); }, true);
 document.addEventListener('keydown', (event) => {
   if (!openMenu) return;
-  if (event.key === 'Escape') { event.stopPropagation(); closeMenu(); return; }
+  if (event.key === 'Escape') { event.stopPropagation(); const anchor = menuAnchor; closeMenu(); anchor?.focus({ preventScroll: true }); return; }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
     const items = $$('.menu-item:not(:disabled)', openMenu);

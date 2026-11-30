@@ -26,8 +26,8 @@ async function drag(page, phrase, reverse=false) {
     return [{x:a.left+0.2,y:a.top+a.height/2},{x:b.right+0.5,y:b.top+b.height/2}];
   },phrase);
   const [a,b]=reverse?points.reverse():points;
-  await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:12});await page.mouse.up();
-  await page.waitForFunction(()=>!!app.workspace.activeView.rich.bookmark);
+  await page.mouse.click(a.x,a.y);await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:12});await page.mouse.up();
+  await page.waitForFunction(expected => getSelection().toString().includes(expected) && app.workspace.activeView.rich.bookmark?.toString().includes(expected), phrase);
 }
 const fixture='<span data-opale="font=Lora;size=24;weight=700;italic=1;underline=1;strike=1;highlight=#facc15">Alpha choisi</span> suite.\n\n<span data-opale="font=Inter;size=16;weight=400">Beta normal</span> fin.\n';
 (async()=>{
@@ -54,6 +54,107 @@ const fixture='<span data-opale="font=Lora;size=24;weight=700;italic=1;underline
 
   await a.evaluate(async text=>{const file=await api('/api/note',{method:'POST',body:{name:'Interactions',content:text}});await app.workspace.waitFor(file.path);app.workspace.openPath(file.path,{mode:'rich'});},fixture);
   await a.waitForSelector('.rich-note');await a.waitForFunction(()=>document.querySelector('.type-font')?.dataset.catalogCount==='104');
+  await a.bringToFront();
+  const points = await a.evaluate(() => {
+    const view = app.workspace.activeView;
+    const characters = document.createRange();
+    characters.setStart(view.titleEl.firstChild, 0);
+    characters.setEnd(view.titleEl.firstChild, 1);
+    const title = characters.getBoundingClientRect();
+    const end = view.rich.el.textContent.length;
+    const body = view.rich.rangeAt(end - 1, end).getBoundingClientRect();
+    return [{ x:title.left + .1, y:title.top + title.height / 2 }, { x:body.right + 12, y:body.top + body.height / 2 }];
+  });
+  for (const [from, to] of [points, [...points].reverse()]) {
+    await a.mouse.move(from.x, from.y);
+    await a.mouse.down();
+    await a.mouse.move(to.x, to.y, { steps:16 });
+    await a.mouse.up();
+    const selected = await a.evaluate(() => getSelection().toString());
+    assert.match(selected, /^Interactions\s+Alpha choisi suite\.\s+Beta normal fin\.$/);
+  }
+  await a.keyboard.press('Control+c');
+  assert.match(await a.evaluate(() => navigator.clipboard.readText()), /^Interactions\s+Alpha choisi suite\.\s+Beta normal fin\.$/);
+  console.log('PASS title and body are selected and copied together in both drag directions');
+  const modulePicker = a.getByRole('button', { name:'Module de la barre d’outils' });
+  await modulePicker.click();
+  await a.keyboard.press('Escape');
+  assert.equal(await modulePicker.getAttribute('aria-expanded'), 'false');
+  assert.equal(await modulePicker.evaluate(button => document.activeElement === button), true);
+  await modulePicker.click();
+  await a.getByRole('menuitem', { name:'Mise en page' }).click();
+  await a.getByRole('combobox', { name:'Largeur de la page' }).selectOption('compact');
+  assert.equal(await a.locator('.note-view').getAttribute('data-page-width'), 'compact');
+  await a.getByRole('combobox', { name:'Largeur de la page' }).selectOption('default');
+  await modulePicker.click();
+  await a.getByRole('menuitem', { name:'Accueil' }).click();
+  console.log('PASS the module menu restores focus and switches to working page controls');
+  for (const viewport of [{width:1440,height:1000},{width:900,height:800}]) {
+    await a.setViewportSize(viewport);
+    for (const label of ['Accueil','Insertion','Dessin','Conception','Mise en page','Références','Publipostage','Révision','Affichage']) {
+      await modulePicker.click(); await a.getByRole('menuitem', {name:label, exact:true}).click();
+      const violations = await a.evaluate(() => {
+        const visible = document.querySelector('.type-module:not([hidden])'); const errors=[];
+        for (const group of visible.querySelectorAll('.type-ribbon-group')) {
+          const caption=group.querySelector('.type-ribbon-caption').getBoundingClientRect();
+          const controls=group.querySelector('.type-ribbon-controls').getBoundingClientRect();
+          if (caption.bottom > controls.top + 1) errors.push('caption overlaps controls');
+          for (const button of group.querySelectorAll('.type-action')) {
+            const icon=button.querySelector('svg').getBoundingClientRect();
+            const text=[...button.childNodes].find(node => node.nodeType===Node.TEXT_NODE && node.textContent.trim());
+            if (!text) continue;
+            const range=document.createRange(); range.selectNodeContents(text); const textBox=range.getBoundingClientRect(), bounds=button.getBoundingClientRect();
+            if (textBox.left < icon.right - 1 || textBox.top < bounds.top - 1 || textBox.bottom > bounds.bottom + 1 || textBox.right > bounds.right + 1) errors.push(button.textContent.trim());
+          }
+        }
+        return errors;
+      });
+      assert.deepEqual(violations, [], `${label} ${viewport.width}px`);
+      const height = await a.locator('.note-typebar').evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(height <= 60, `${label} ${viewport.width}px: ruban trop haut (${height}px)`);
+      const alignment = await a.evaluate(() => { const bar=app.workspace.activeView.typebar.el, p=bar.querySelector('.type-module-picker').getBoundingClientRect(), c=bar.querySelector('.type-module:not([hidden]) .type-ribbon-controls').getBoundingClientRect(); return Math.abs((p.top+p.bottom-c.top-c.bottom)/2); });
+      assert.ok(alignment <= 3, `${label}: menu désaligné de ${alignment}px`);
+    }
+  }
+  await modulePicker.click(); await a.getByRole('menuitem', {name:'Insertion', exact:true}).click();
+  const ribbonScroll = a.locator('.type-modules');
+  const beforeScroll = await ribbonScroll.evaluate(el => ({width:el.clientWidth, total:el.scrollWidth, left:el.scrollLeft}));
+  assert.ok(beforeScroll.total > beforeScroll.width, 'Le ruban doit pouvoir défiler en fenêtre étroite');
+  await ribbonScroll.hover(); await a.mouse.wheel(0, 420);
+  await a.waitForFunction(() => app.workspace.activeView.typebar.el.querySelector('.type-modules').scrollLeft > 0);
+  await a.setViewportSize({width:1440,height:1000});
+  await modulePicker.click(); await a.getByRole('menuitem', {name:'Insertion', exact:true}).click();
+  const themeColors = await a.evaluate(async () => {
+    const previous=app.settings.accent; await app.settings_ui.change({accent:'#38bdf8'});
+    const button=document.querySelector('.type-module:not([hidden]) .type-action span');
+    const iconColor=getComputedStyle(button).color, accent=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    await app.settings_ui.change({accent:previous}); return {iconColor,accent};
+  });
+  assert.equal(themeColors.accent.toLowerCase(), '#38bdf8');
+  assert.equal(themeColors.iconColor, 'rgb(56, 189, 248)');
+  await modulePicker.click(); await a.getByRole('menuitem', {name:'Accueil', exact:true}).click();
+  console.log('PASS ribbon captions and action bounds at two widths; accent follows the selected color');
+  await modulePicker.click();
+  const labels = await a.locator('.menu [role=menuitem] .menu-label').allTextContents();
+  assert.deepEqual(labels, ['Accueil','Insertion','Dessin','Conception','Mise en page','Références','Publipostage','Révision','Affichage']);
+  await a.getByRole('menuitem', { name:'Dessin' }).click();
+  await a.getByRole('button', { name:'Zone de dessin' }).click();
+  const canvas = a.locator('.ribbon-canvas'); const box = await canvas.boundingBox();
+  await a.mouse.move(box.x + 50, box.y + 50); await a.mouse.down(); await a.mouse.move(box.x + 120, box.y + 80, { steps:5 }); await a.mouse.up();
+  await a.getByRole('button', { name:'Insérer dans la note' }).click();
+  await a.waitForFunction(() => app.workspace.activeView.content.includes('Dessin-'));
+  await modulePicker.click(); await a.getByRole('menuitem', { name:'Publipostage' }).click();
+  await a.getByRole('button', { name:'Insérer un champ' }).click();
+  await a.getByRole('button', { name:'Choisir les destinataires' }).click();
+  await a.getByLabel('Fichier CSV des destinataires').setInputFiles({ name:'personnes.csv', mimeType:'text/csv', buffer:Buffer.from('Nom;Ville\nAlice;Paris\nBob;Lyon') });
+  await a.getByText('2 document(s) préparé(s).', { exact:false }).waitFor();
+  assert.match(await a.locator('.ribbon-merge-preview').textContent(), /Alice[\s\S]*Bob/);
+  assert.equal(await a.getByRole('button', { name:'Exporter les documents' }).isEnabled(), true);
+  await a.getByRole('dialog', { name:'Publipostage depuis un CSV' }).getByRole('button', { name:'Fermer' }).click();
+  await modulePicker.click(); await a.getByRole('menuitem', { name:'Accueil' }).click();
+  await a.screenshot({path:path.join(output,'ribbon-home.png')});
+  console.log('PASS nine ribbon modes, drawing insertion and CSV merge preview');
+  await a.evaluate(text => { const view = app.workspace.activeView; view.setContent(text); view.render(); }, fixture);
   await drag(a,'Alpha choisi');
   await a.waitForFunction(()=>document.querySelector('.type-font').value==='Lora'&&document.querySelector('[aria-label="Taille de police en pixels"]').value==='24');
   for(const name of ['Gras (Ctrl+B)','Italique (Ctrl+I)','Souligner (Ctrl+U)','Barrer','Surligner'])assert.equal(await a.getByRole('button',{name,exact:true}).getAttribute('aria-pressed'),'true',name);

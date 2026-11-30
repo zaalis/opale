@@ -24,7 +24,7 @@ async function start(name, email) {
   try {
     const [aUrl, bUrl] = await Promise.all([start('alice', 'alice@example.test'), start('bob', 'bob@example.test')]);
     browser = await chromium.launch({ headless: true, channel: 'chrome' });
-    const ca = await browser.newContext({ viewport: { width: 1440, height: 1000 } }), cb = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const ca = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read','clipboard-write'] }), cb = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read','clipboard-write'] });
     const a = await ca.newPage(), b = await cb.newPage();
     const errors = []; for (const page of [a, b]) { page.setDefaultTimeout(12000); page.on('pageerror', e => errors.push(e.message)); }
     await Promise.all([a.goto(aUrl), b.goto(bUrl)]);
@@ -208,7 +208,7 @@ async function start(name, email) {
     assert.deepEqual(await a.evaluate(() => [...app.workspace.activeView.selection]), mixed.ids);
     assert.deepEqual(await b.evaluate(async () => Promise.all([...document.querySelectorAll('.b-image img')]
       .filter(img => img.alt.startsWith('lot-')).map(async img => (await fetch(img.src + '&cacheOnly=1')).status))), Array(6).fill(200));
-    const imageId = await a.evaluate(() => app.workspace.activeView.doc.elements.find(el => el.kind === 'image').id);
+    const imageId = await a.evaluate(() => app.workspace.activeView.doc.elements.find(el => el.kind === 'image' && el.data.file?.endsWith('/instant.png')).id);
     for (const page of [a, b]) {
       const image = page.locator(`[data-id="${imageId}"] .b-image`);
       assert.deepEqual(await image.evaluate(node => {
@@ -216,11 +216,13 @@ async function start(name, email) {
         return [style.backgroundColor, style.borderTopWidth];
       }), ['rgba(0, 0, 0, 0)', '0px']);
     }
+    const imageStart = await a.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId);
+    await b.waitForFunction(({id,x}) => app.workspace.activeView.byId.get(id)?.x === x, {id:imageId,x:imageStart});
     await a.evaluate(id => { const v = app.workspace.activeView, el = v.byId.get(id); v.history.begin('move'); v.history.capture(el); el.x += 80; el.w += 40; v.sync([id]); }, imageId);
     await b.waitForFunction(id => app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), imageId);
-    assert.equal(await b.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId), 450);
+    assert.equal(await b.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId), imageStart);
     await a.evaluate(() => { const v = app.workspace.activeView; v.history.commit(); v.markDirty(); v.sync(); });
-    await b.waitForFunction(id => app.workspace.activeView.byId.get(id).x === 530 && !app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), imageId);
+    await b.waitForFunction(({id,x}) => app.workspace.activeView.byId.get(id).x === x+80 && !app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), {id:imageId,x:imageStart});
     console.log('PASS remote image moves/resizes live before the final transaction is committed');
     // The pending skeleton is visible for an image whose bytes have not arrived.
     await b.evaluate(() => { const v = app.workspace.activeView; const missing = `@shared/${project.id}/assets/sha256-${'a'.repeat(64)}/pending.png`; v.change(() => v.add(window.OpaleBoard.create('image', { x: 800, y: 200, data: { file: missing } }))); });
@@ -265,18 +267,15 @@ async function start(name, email) {
         await page.mouse.down();
         await page.mouse.move(end.x, end.y, { steps: 12 });
         await page.mouse.up();
-        await page.waitForFunction(() => CSS.highlights.get('note-title-and-body')?.size === 2, null, { timeout: 2000 }).catch(async error => {
+        await page.waitForFunction(() => /Titre ensemble\s+Corps de la note\./.test(getSelection().toString()), null, { timeout: 2000 }).catch(async error => {
           console.log('Selection debug:', mode, start, end, await page.evaluate(() => {
             const s = getSelection();
             return [s.toString(), s.anchorNode?.textContent, s.focusNode?.textContent, document.activeElement.className];
           }));
           throw error;
         });
-        const copied = await page.evaluate(() => {
-          const clipboardData = new DataTransfer();
-          document.activeElement.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
-          return clipboardData.getData('text/plain');
-        });
+        await page.keyboard.press('Control+c');
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
         assert.match(copied, /Titre ensemble\s+Corps de la note\./, mode);
       }
     }
