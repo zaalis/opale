@@ -22,6 +22,8 @@ jobs:
         run: |
           test -n "$GOOGLE_CLIENT_JSON"
           printf '%s' "$GOOGLE_CLIENT_JSON" > lib/google-client.json
+      - name: Show available disk space
+        run: df -h
       - name: Build universal application and DMG
         run: bash native/build.sh --universal --dmg
       - name: Archive application
