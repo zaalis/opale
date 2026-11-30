@@ -19,7 +19,9 @@ const miro = new MiroAccount({ storage: { load: () => ({}), save: () => {} }, fe
   const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
   if (url.pathname === '/v1/oauth/token') return json({ access_token: 'private-token', refresh_token: 'refresh', scope: 'boards:read', user_id: '123', team_id: '456' });
   if (url.pathname === '/v2/oauth/revoke') return new Response(null, { status: 204 });
-  if (url.pathname === '/v2/boards') return json({ data: [board] });
+  if (url.pathname === '/v2/boards') return url.searchParams.has('cursor')
+    ? json({ data: [board, {id:'other',name:'Moodboard Miro'}, {id:'a',name:'Alpha'}] })
+    : json({ data: [board], cursor:'page2' });
   if (denyBoard) return json({}, 403);
   if (url.pathname.endsWith('/items')) return json({ data: [
     { id: 'frame', type: 'frame', position: { x: 0, y: 0 }, geometry: { width: 800, height: 500 }, data: { title: 'Inspiration' } },
@@ -46,7 +48,8 @@ const miro = new MiroAccount({ storage: { load: () => ({}), save: () => {} }, fe
     await page.getByRole('button', { name: 'Miro — importer des moodboards', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('#miro-redirect').value.includes('/oauth/miro'));
     assert.equal(await page.locator('#miro-redirect').inputValue(), base + '/oauth/miro');
-    assert.equal(await page.getByRole('button', { name: 'Connecter mon compte Miro', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Connecter mon compte Miro', exact: true }).isDisabled(), false);
+    await page.locator('.miro-configuration summary').click();
     await page.getByLabel('Client ID', { exact: true }).fill('123456');
     await page.getByLabel('Client secret', { exact: true }).fill('client-secret-test');
     await page.getByRole('button', { name: 'Enregistrer la configuration', exact: true }).click();
@@ -58,6 +61,10 @@ const miro = new MiroAccount({ storage: { load: () => ({}), save: () => {} }, fe
     await fetch(`${base}/oauth/miro?state=${authState}&code=mock-code`);
     await page.waitForFunction(() => document.querySelector('.miro-status').textContent.includes('Compte Miro connecté'));
     await page.waitForFunction(() => document.querySelector('#miro-board-list').options.length === 2);
+    await page.getByRole('button', {name:'Voir plus de tableaux'}).click();
+    await page.waitForFunction(() => document.querySelector('#miro-board-list').options.length === 4);
+    const options = await page.locator('#miro-board-list option').allTextContents();
+    assert.deepEqual(options.slice(1), ['Alpha','Moodboard Miro · uXjV123=','Moodboard Miro · other']);
     await page.getByLabel('Tableaux accessibles', { exact: true }).selectOption(board.id);
     if (artifacts) await page.screenshot({ path: path.join(artifacts, 'miro-connected.png') });
     await page.getByRole('button', { name: 'Importer dans ce coffre', exact: true }).click();

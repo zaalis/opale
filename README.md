@@ -100,6 +100,16 @@ décrit ses outils : `vault_info`, `list_files`, `read_note`, `write_note`,
 (`board_catalog`, `read_board`, `add_to_board`, `edit_board`, `import_to_board`,
 `write_board`).
 
+Le serveur expose aussi des outils structurés : `note_metadata`, `note_outline`,
+`read_note_section`, `read_notes`, `list_tasks`, `set_task_status`,
+`replace_note_section`, `get_note_properties`, `list_bookmarks`, `file_info`,
+`list_orphan_notes`, `list_unresolved_links` et `list_recent_notes`, en plus
+des outils de moodboard (`read_board`, `add_to_board`, `edit_board`,
+`board_catalog`, `import_to_board`, `write_board`). Les opérations MCP portent
+sur le coffre local, pas sur les projets partagés. Pour les modifications
+ciblées, relever le `mtime` avant de fournir `base_mtime` ; les versions
+obsolètes sont refusées. Le client peut redécouvrir les outils via `tools/list`.
+
 Tout autre client MCP (Streamable HTTP) peut s'y relier : adresse et jeton dans
 **Réglages → Connexion à zaalis IDE**.
 

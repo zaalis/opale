@@ -129,6 +129,17 @@ export class BoardUi {
     const v = this.view;
     const widget = el && WIDGETS[el.kind];
     showMenu(event.clientX, event.clientY, [
+      el && el.kind === 'image' && { label: 'Annoter cette image…', icon: 'pencil', disabled: v.readOnly || el.locked || v.layer(el.layer)?.locked, run: async () => {
+        const node = v.nodeOf(el.id);
+        if (!node) return;
+        const rect = node.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+        const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+        const text = await promptText({ title: 'Annoter l’image', label: 'Votre annotation', confirm: 'Ajouter' });
+        if (!text || v.readOnly || v.byId.get(el.id) !== el) return;
+        v.mutate(el, data => { (data.annotations ||= []).push({ id: Board.newId(), x, y, text }); });
+      } },
+      ...this.chromaticMenu(el),
       ...(widget && widget.menu ? widget.menu(v, el, event.target) || [] : []),
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Ouvrir le fichier', run: () => this.openElement(el) },
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Télécharger le fichier', run: () => downloadFile(el.data.file) },

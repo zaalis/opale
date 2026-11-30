@@ -31,6 +31,8 @@ const when = (time) => {
 export const collabUi = {
   open: new Set(store.get('open', [])),
   folders: new Set(store.get('folders', [])),
+  pinned: new Set(store.get('pinned', [])),
+  pinnedFiles: store.get('pinnedFiles', {}),
   collapsed: store.get('collapsed', false),
 
   init(explorerEl) {
@@ -65,7 +67,11 @@ export const collabUi = {
     const rows = [];
     const account = overview.account || {};
     if (!account.connected || !account.sharedScope) rows.push(this.accountCard(account));
-    for (const summary of overview.projects) rows.push(...this.projectRows(summary));
+    const pinned = overview.projects.filter((project) => this.pinned.has(project.projectId));
+    const others = overview.projects.filter((project) => !this.pinned.has(project.projectId));
+    for (const summary of pinned) rows.push(...this.projectRows(summary));
+    if (pinned.length && others.length) rows.push(h('div.collab-pin-separator', { role: 'separator', 'aria-label': 'Fin des projets épinglés' }));
+    for (const summary of others) rows.push(...this.projectRows(summary));
     if (!overview.projects.length && account.connected && account.sharedScope) rows.push(h('div.panel-empty', 'Aucun projet partagé. Créez-en un ou rejoignez celui d’un collègue avec le bouton +.'));
     this.count.textContent = overview.projects.length ? String(overview.projects.length) : '';
     replaceSliding(this.list, rows);
@@ -99,6 +105,7 @@ export const collabUi = {
     h('span.tree-chevron', { html: icon(expanded ? 'chevron-down' : 'chevron-right', 14) }),
     h('span.collab-mark', { html: icon('share', 13), title: 'Projet partagé' }),
     h('span.tree-name', summary.name),
+    this.pinned.has(id) ? h('span.collab-pinned', { title: 'Projet épinglé', 'aria-label': 'Projet épinglé' }, '●') : null,
     faces, status,
     h('button.collab-row-btn', { type: 'button', title: 'Actions du projet', 'aria-label': 'Actions du projet', html: icon('more', 15), onClick: (event) => { event.stopPropagation(); this.projectMenu(event, summary); } }));
     const rows = [row];
@@ -107,9 +114,18 @@ export const collabUi = {
     const files = project.files();
     const children = new Map();
     for (const file of files) { const list = children.get(file.parent) || []; list.push(file); children.set(file.parent, list); }
-    const walk = (parent, depth) => {
+    const selectedPins = new Set(Array.isArray(this.pinnedFiles[id]) ? this.pinnedFiles[id] : []);
+    const byId = new Map(files.map(file => [file.id, file]));
+    const pins = [...selectedPins].map(key => byId.get(key)).filter(Boolean);
+    const pinnedIds = new Set(pins.map(file => file.id));
+    const walk = (parent, depth, inPinned = false) => {
       const list = (children.get(parent) || []).sort((a, b) => (a.kind === 'folder') !== (b.kind === 'folder') ? (a.kind === 'folder' ? -1 : 1) : a.display.localeCompare(b.display, 'fr', { numeric: true }));
       for (const file of list) {
+        if (pinnedIds.has(file.id)) continue;
+        addRow(file, depth, inPinned);
+      }
+    };
+    const addRow = (file, depth, inPinned = false, pinned = false) => {
         const folder = file.kind === 'folder';
         const open = this.folders.has(file.id);
         const here = people.filter((person) => person.presence.doc === file.id);
@@ -123,10 +139,12 @@ export const collabUi = {
         h('span.tree-chevron', { html: folder ? icon(open ? 'chevron-down' : 'chevron-right', 14) : '' }),
         h('span.tree-name', file.display),
         here.length ? h('span.collab-mini-faces', { title: `${here.map((person) => person.name).join(', ')} ici` }, ...here.slice(0, 3).map((person) => h('span.collab-mini-face', { style: `--who:${person.color}` }, initials(person.name)))) : null,
-        file.kind === 'board' ? h('span.tree-ext', 'board') : null));
-        if (folder && open) walk(file.id, depth + 1);
-      }
+        file.kind === 'board' ? h('span.tree-ext', 'board') : null,
+        pinned ? h('span.collab-pinned', { title: 'Épinglé', html: icon('bookmark', 13) }) : null));
+        if (folder && open) walk(file.id, depth + 1, inPinned);
     };
+    for (const file of pins) addRow(file, 1, true, true);
+    if (pins.length && files.some(file => !pinnedIds.has(file.id) && !pins.some(pin => file.path.startsWith(`${pin.path}/`)))) rows.push(h('div.collab-pin-separator', { role:'separator', 'aria-label':'Fin des éléments épinglés' }));
     walk('', 1);
     if (!files.length) rows.push(h('div.collab-hint', { style: 'padding-left:30px' }, 'Projet vide.'));
     if (project.removed) rows.push(h('div.collab-hint.is-error', { style: 'padding-left:30px' }, 'Vous n’êtes plus membre : copie locale seulement.'));
@@ -178,6 +196,12 @@ export const collabUi = {
     const writable = !project || !project.readOnly;
     const role = project ? project.me.role : summary.role;
     showMenu(x, y, [
+      { label: this.pinned.has(summary.projectId) ? 'Désépingler le projet' : 'Épingler le projet', icon: 'bookmark', run: () => {
+        if (this.pinned.has(summary.projectId)) this.pinned.delete(summary.projectId);
+        else this.pinned.add(summary.projectId);
+        store.set('pinned', [...this.pinned]); this.render();
+      } },
+      'separator',
       { label: 'Nouvelle note', icon: 'file-plus', disabled: !writable, run: async () => this.newFile(await ensure(), 'note', '') },
       { label: 'Nouveau document Opal Design', icon: 'design', disabled: !writable, run: async () => this.newDesign(await ensure(), '') },
       { label: 'Nouveau moodboard', icon: 'template', disabled: !writable, run: async () => this.newFile(await ensure(), 'board', '') },
@@ -195,7 +219,13 @@ export const collabUi = {
   fileMenu(event, project, file) {
     const writable = !project.readOnly;
     const folder = file.kind === 'folder';
+    const parent = folder ? null : project.files().find(item => item.id === file.parent && item.kind === 'folder');
+    const pinned = new Set(Array.isArray(this.pinnedFiles[project.id]) ? this.pinnedFiles[project.id] : []);
+    const togglePin = id => { if (pinned.has(id)) pinned.delete(id); else pinned.add(id); this.pinnedFiles[project.id] = [...pinned]; store.set('pinnedFiles', this.pinnedFiles); this.render(); };
     showMenu(event.clientX, event.clientY, [
+      { label: `${pinned.has(file.id) ? 'Désépingler' : 'Épingler'} ${folder ? 'ce dossier' : 'ce fichier'}`, icon:'bookmark', run: () => togglePin(file.id) },
+      parent ? { label: `${pinned.has(parent.id) ? 'Désépingler' : 'Épingler'} son dossier « ${parent.display} »`, icon:'folder', run: () => togglePin(parent.id) } : null,
+      'separator',
       folder ? { label: 'Nouvelle note ici', icon: 'file-plus', disabled: !writable, run: () => this.newFile(project, 'note', file.id) } : { label: 'Ouvrir dans un nouvel onglet', icon: 'plus', run: () => app.workspace.openPath(project.pathOf(file), { newTab: true }) },
       folder ? { label: 'Nouveau document Opal Design ici', icon:'design', disabled:!writable,run:()=>this.newDesign(project,file.id) } : null,
       folder ? { label: 'Nouveau moodboard ici', icon: 'template', disabled: !writable, run: () => this.newFile(project, 'board', file.id) } : null,

@@ -88,6 +88,21 @@ test('OAuth state is single use, validates unicode, and exposes no secrets', asy
   assert.deepEqual(JSON.parse(revoke.options.body), { accessToken: 'private-token', clientId: '123456', clientSecret: 'test-secret' });
   assert.equal(miro.connected, false);
 });
+test('official OAuth uses the relay and validates the local callback state', async () => {
+  const requests = [];
+  const miro = new MiroAccount({ officialEnabled: true, storage: { load: () => ({}), save: () => {} }, fetch: async (address, options) => {
+    requests.push({ address, options });
+    return json({ access_token: 'token', refresh_token: 'refresh', scope: 'boards:read' });
+  } });
+  const url = new URL(miro.beginAuth('http://127.0.0.1:27184/oauth/miro'));
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://opale-auth.boquelbryan6.workers.dev/callback');
+  assert.match(url.searchParams.get('state'), /^[a-f0-9]{64}\.27184$/);
+  await assert.rejects(miro.finishAuth({ state: `${'a'.repeat(64)}.27184`, code: 'code' }), /correspond pas/);
+  await miro.finishAuth({ state: url.searchParams.get('state'), code: 'code' });
+  assert.equal(requests[0].address, 'https://opale-auth.boquelbryan6.workers.dev/token');
+  assert.doesNotMatch(requests[0].options.body, /client_secret/);
+  assert.equal(miro.connected, true);
+});
 test('expired tokens refresh only once for concurrent requests', async () => {
   let refresh = 0;
   const miro = account(async (address) => { if (new URL(address).pathname === '/v1/oauth/token') { refresh++; await new Promise((r) => setTimeout(r, 10)); return json({ access_token: 'new-token', expires_in: 3600 }); } return json({}); });

@@ -12,6 +12,7 @@ import { findImages, ImageLayer, isImageFile, pickImageFiles } from './images.js
 import { displayOf, findEmbeds, followEdit, LinkDoctor, sourceOf, toShown, toSource } from './links.js';
 import { bindNoteInteractions, decorate } from './renderer.js';
 import { RichNote, TypographyBar } from './typography.js';
+import { bindPageSelection } from './note-selection.js';
 
 const Type = window.OpaleTypography;
 const TITLE_STYLE = 'opale-titre';
@@ -133,6 +134,7 @@ export class NoteView {
     this.body = h('div.note-body');
     this.sizer = h('div.note-sizer', this.titleEl, this.body);
     this.scroller = h('div.note-scroll', { tabIndex: -1 }, this.sizer);
+    this.stopPageSelection = bindPageSelection(this);
     this.typebar = new TypographyBar(this);
     this.el = h('div.view.note-view', this.header, this.typebar.el, this.banner, this.scroller);
     bindNoteInteractions(this.body, this);

@@ -1,0 +1,31 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('official relay restricts local callback and exchanges only supported grants', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../cloudflare/miro-auth.js'), 'utf8');
+  const { handle } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const env = { MIRO_CLIENT_SECRET: 'test-secret' };
+  const state = `${'a'.repeat(64)}.27184`;
+  let response = await handle(new Request(`https://relay.example/callback?state=${state}&code=test`), env);
+  assert.equal(response.status, 302);
+  assert.equal(new URL(response.headers.get('location')).origin, 'http://127.0.0.1:27184');
+  assert.equal((await handle(new Request('https://relay.example/callback?state=evil&code=test'), env)).status, 400);
+  let upstream;
+  response = await handle(new Request('https://relay.example/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code: 'test' }) }), env, async (url) => { upstream = new URL(url); return new Response(JSON.stringify({ access_token: 'test' })); });
+  assert.equal(response.status, 200);
+  assert.equal(upstream.searchParams.get('redirect_uri'), 'https://opale-auth.boquelbryan6.workers.dev/callback');
+  assert.equal(upstream.searchParams.get('client_secret'), 'test-secret');
+  response = await handle(new Request('https://relay.example/token', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' }), env);
+  assert.equal(response.status, 400);
+  response = await handle(new Request(`https://relay.example/figma/callback?state=${state}&code=test`), env);
+  assert.equal(new URL(response.headers.get('location')).pathname, '/oauth/figma');
+  const figmaEnv = { FIGMA_CLIENT_SECRET: 'test-figma-secret' };
+  let figmaUpstream;
+  response = await handle(new Request('https://relay.example/figma/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code: 'test', code_verifier: 'a'.repeat(64) }) }), figmaEnv, async (url, options) => { figmaUpstream = { url, options }; return Response.json({ access_token: 'test' }); });
+  assert.equal(response.status, 200);
+  assert.equal(figmaUpstream.url, 'https://api.figma.com/v1/oauth/token');
+  assert.match(figmaUpstream.options.headers.Authorization, /^Basic /);
+});

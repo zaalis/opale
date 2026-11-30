@@ -119,6 +119,15 @@
     el.rotation = ((finite(el.rotation) % 360) + 360) % 360;
     const d = el.data;
     switch (el.kind) {
+      case 'image':
+        d.annotations = (Array.isArray(d.annotations) ? d.annotations : []).filter(isObject).slice(0, 200).map(item => ({
+          id: str(item.id) || newId(), x: clamp(finite(item.x, 0.5), 0, 1), y: clamp(finite(item.y, 0.5), 0, 1), text: str(item.text).slice(0, 10000),
+        }));
+        break;
+      case 'chromatic':
+        d.imageId = str(d.imageId);
+        d.colors = Chromatic.normalize(d.colors);
+        break;
       case 'stroke':
         d.points = (Array.isArray(d.points) ? d.points : []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [round(finite(p[0])), round(finite(p[1])), round(clamp(finite(p[2], 0.5), 0, 1))]);
         break;
