@@ -15,7 +15,7 @@ const SORTS = {
 };
 
 export const explorer = {
-  expanded: new Set(), selected: '', renaming: '', pendingRename: '',
+  expanded: new Set(), pinned: new Set(), selected: '', renaming: '', pendingRename: '',
 
   init(root) {
     this.list = h('div.tree', { role: 'tree', tabIndex: 0, 'aria-label': 'Fichiers du coffre' });
@@ -37,8 +37,10 @@ export const explorer = {
     bus.on('settings', () => this.render());
   },
 
-  state() { return { expanded: [...this.expanded] }; },
-  restore(state) { this.expanded = new Set(Array.isArray(state && state.expanded) ? state.expanded.filter((folder) => store.folders.includes(folder)) : []); this.render(); },
+  state() { return { expanded: [...this.expanded], pinned: [...this.pinned] }; },
+  restore(state) { this.expanded = new Set(Array.isArray(state && state.expanded) ? state.expanded.filter((folder) => store.folders.includes(folder)) : []); this.pinned = new Set(Array.isArray(state?.pinned) ? state.pinned.filter(path => typeof path === 'string') : []); this.render(); },
+  pinTarget(path, isFolder) { return isFolder ? path : (Meta.dirName(path) || path); },
+  togglePin(path) { if (this.pinned.has(path)) this.pinned.delete(path); else this.pinned.add(path); this.render(); app.workspace.persist(); },
 
   // Folder new items go to: the selected folder, or the selected file's folder.
   targetFolder() {
@@ -63,16 +65,28 @@ export const explorer = {
     const map = this.children();
     const rows = [];
     const active = app.workspace.activeView && app.workspace.activeView.path;
-    const walk = (folder, depth) => {
+    const validPins = [...this.pinned].filter(path => store.folders.includes(path) || store.files.has(path));
+    const pins = validPins;
+    const pinSet = new Set(pins);
+    const walk = (folder, depth, inPinned = false) => {
       const node = map.get(folder);
       if (!node) return;
       for (const item of node.folders) {
+        if (pinSet.has(item.path)) continue;
         const open = this.expanded.has(item.path);
         rows.push(this.row(item, depth, { folder: true, open }));
-        if (open) walk(item.path, depth + 1);
+        if (open) walk(item.path, depth + 1, inPinned);
       }
-      for (const item of node.files) rows.push(this.row(item, depth, { active: item.path === active }));
+      for (const item of node.files) if (!pinSet.has(item.path)) rows.push(this.row(item, depth, { active: item.path === active }));
     };
+    for (const path of pins) {
+      const folder = store.folders.includes(path), entry = store.files.get(path);
+      const item = { path, name: folder ? Meta.baseName(path) : entry.kind === 'note' ? Meta.stem(path) : Meta.baseName(path), entry };
+      const open = folder && this.expanded.has(path);
+      rows.push(this.row(item, 0, { folder, open, active: path === active, pinned: true }));
+      if (open) walk(path, 1, true);
+    }
+    if (pins.length && (store.folders.some(path => !pins.some(pin => path === pin || path.startsWith(`${pin}/`))) || [...store.files.keys()].some(path => !pins.some(pin => path === pin || path.startsWith(`${pin}/`))))) rows.push(h('div.tree-pin-separator', { role: 'separator', 'aria-label': 'Fin des éléments épinglés' }));
     walk('', 0);
     if (!rows.length) rows.push(h('div.panel-empty', 'Ce coffre est vide. Créez une note avec Ctrl+N.'));
     replaceSliding(this.list, rows);
@@ -85,7 +99,8 @@ export const explorer = {
     return h(classes, { role: 'treeitem', draggable: true, tabIndex: -1, title: item.path, dataset: { path: item.path, folder: flags.folder ? '1' : '' }, style: { paddingLeft: `${8 + depth * 16}px` }, 'aria-expanded': flags.folder ? String(!!flags.open) : null },
       h('span.tree-chevron', { html: flags.folder ? icon(flags.open ? 'chevron-down' : 'chevron-right', 14) : '' }),
       h('span.tree-name', item.name),
-      ext ? h('span.tree-ext', ext) : null);
+      ext ? h('span.tree-ext', ext) : null,
+      flags.pinned ? h('span.tree-pinned', { title: 'Épinglé', html: icon('bookmark', 13) }) : null);
   },
 
   markActive() {
@@ -114,6 +129,7 @@ export const explorer = {
     for (const pair of change.renames || []) {
       const [from, to] = pair;
       if (this.selected === from) this.selected = to;
+      for (const pin of [...this.pinned]) if (pin === from || (pair[2] === 'folder' && pin.startsWith(`${from}/`))) { this.pinned.delete(pin); this.pinned.add(to + pin.slice(from.length)); app.workspace.persist(); }
       if (pair[2] === 'folder') {
         for (const folder of [...this.expanded]) if (folder === from || folder.startsWith(`${from}/`)) { this.expanded.delete(folder); this.expanded.add(to + folder.slice(from.length)); }
       }
@@ -218,7 +234,11 @@ export const explorer = {
       ]);
     }
     const bookmarked = app.bookmarks.includes(path);
+    const parent = isFolder ? '' : Meta.dirName(path);
     return showMenu(x, y, [
+      { label: `${this.pinned.has(path) ? 'Désépingler' : 'Épingler'} ${isFolder ? 'ce dossier' : 'ce fichier'}`, icon: 'bookmark', run: () => this.togglePin(path) },
+      parent ? { label: `${this.pinned.has(parent) ? 'Désépingler' : 'Épingler'} son dossier « ${Meta.baseName(parent)} »`, icon: 'folder', run: () => this.togglePin(parent) } : null,
+      'separator',
       isFolder ? { label: 'Nouveau moodboard', icon: 'template', run: () => this.newBoard(path) } : null,
       isFolder ? { label: 'Nouvelle note', icon: 'file-plus', run: () => this.newNote(path) } : { label: 'Ouvrir dans un nouvel onglet', icon: 'plus', run: () => app.workspace.openPath(path, { newTab: true }) },
       isFolder ? { label: 'Ajouter une image…', icon: 'image', run: () => this.chooseImages(path) } : null,

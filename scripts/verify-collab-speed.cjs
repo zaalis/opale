@@ -23,8 +23,8 @@ async function start(name, email) {
   let browser;
   try {
     const [aUrl, bUrl] = await Promise.all([start('alice', 'alice@example.test'), start('bob', 'bob@example.test')]);
-    browser = await chromium.launch({ headless: true, ...(process.platform==='win32'?{...(process.platform==='win32'?{channel:'chrome'}:{})}:{}) });
-    const ca = await browser.newContext({ viewport: { width: 1440, height: 1000 } }), cb = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    browser = await chromium.launch({ headless: true, channel: 'chrome' });
+    const ca = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read','clipboard-write'] }), cb = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read','clipboard-write'] });
     const a = await ca.newPage(), b = await cb.newPage();
     const errors = []; for (const page of [a, b]) { page.setDefaultTimeout(12000); page.on('pageerror', e => errors.push(e.message)); }
     await Promise.all([a.goto(aUrl), b.goto(bUrl)]);
@@ -95,12 +95,57 @@ async function start(name, email) {
     await b.waitForFunction(() => [...document.querySelectorAll('.b-image img')].some(img => img.complete && img.naturalWidth === 256), null, { timeout: 15000 });
     assert.equal(fs.readdirSync(path.join(temp, 'drive', 'files')).map(f => JSON.parse(fs.readFileSync(path.join(temp, 'drive', 'files', f)))).filter(f => f.appProperties?.opaleKind === 'attachment' || f.props?.opaleKind === 'attachment').length, 0);
     console.log(`PASS immediate drop preview and multi-chunk peer image (${preview.size} bytes) while Drive is offline`);
-    const imageId = await a.evaluate(() => app.workspace.activeView.doc.elements.find(el => el.kind === 'image').id);
+    await a.unroute('**/api/file?name=*');
+    const batchStarted = Date.now();
+    await a.evaluate(ids => {
+      const stage = app.workspace.activeView.stage;
+      const rect = stage.getBoundingClientRect();
+      const transfer = new DataTransfer();
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      for (let i = 0; i < 6; i++) {
+        const pixels = ctx.createImageData(512, 512);
+        for (let offset = 0; offset < pixels.data.length; offset += 4) {
+          pixels.data[offset] = (offset + i) % 251;
+          pixels.data[offset + 1] = Math.random() * 255;
+          pixels.data[offset + 2] = i * 42;
+          pixels.data[offset + 3] = 255;
+        }
+        ctx.putImageData(pixels, 0, 0);
+        const bytes = Uint8Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
+        transfer.items.add(new File([bytes], `lot-${i}.png`, { type: 'image/png' }));
+      }
+      stage.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 550, clientY: rect.top + 320 }));
+      app.workspace.activeView.select(ids);
+    }, mixed.ids);
+    const batchPointers = [];
+    for (const [x, y] of [[420, 300], [450, 320], [480, 340]]) {
+      batchPointers.push(await pointerAt(stage.x + x, stage.y + y));
+    }
+    await b.waitForFunction(() => [...document.querySelectorAll('.b-image img')].filter(img => img.alt.startsWith('lot-') && img.complete && img.naturalWidth === 512).length === 6, null, { timeout: 6000 });
+    console.log(`PASS all 6 simultaneous image drops rendered with Drive offline in ${Date.now() - batchStarted} ms; cursor updates in ${batchPointers.join(', ')} ms during the transfer`);
+    assert.equal(await b.evaluate(() => {
+      const batch = app.workspace.activeView.doc.elements.filter(el => /\/lot-\d+\.png$/.test(el.data.file || ''));
+      return batch.length === 6 && batch.every((el, i) => batch.slice(i + 1).every(other => !window.OpaleBoard.intersects(el, other)));
+    }), true);
+    assert.deepEqual(await a.evaluate(() => [...app.workspace.activeView.selection]), mixed.ids);
+    assert.deepEqual(await b.evaluate(async () => Promise.all([...document.querySelectorAll('.b-image img')]
+      .filter(img => img.alt.startsWith('lot-')).map(async img => (await fetch(img.src + '&cacheOnly=1')).status))), Array(6).fill(200));
+    const imageId = await a.evaluate(() => app.workspace.activeView.doc.elements.find(el => el.kind === 'image' && el.data.file?.endsWith('/instant.png')).id);
+    for (const page of [a, b]) {
+      const image = page.locator(`[data-id="${imageId}"] .b-image`);
+      assert.deepEqual(await image.evaluate(node => {
+        const style = getComputedStyle(node);
+        return [style.backgroundColor, style.borderTopWidth];
+      }), ['rgba(0, 0, 0, 0)', '0px']);
+    }
+    const imageStart = await a.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId);
+    await b.waitForFunction(({id,x}) => app.workspace.activeView.byId.get(id)?.x === x, {id:imageId,x:imageStart});
     await a.evaluate(id => { const v = app.workspace.activeView, el = v.byId.get(id); v.history.begin('move'); v.history.capture(el); el.x += 80; el.w += 40; v.sync([id]); }, imageId);
     await b.waitForFunction(id => app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), imageId);
-    assert.equal(await b.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId), 450);
+    assert.equal(await b.evaluate(id => app.workspace.activeView.byId.get(id).x, imageId), imageStart);
     await a.evaluate(() => { const v = app.workspace.activeView; v.history.commit(); v.markDirty(); v.sync(); });
-    await b.waitForFunction(id => app.workspace.activeView.byId.get(id).x === 530 && !app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), imageId);
+    await b.waitForFunction(({id,x}) => app.workspace.activeView.byId.get(id).x === x+80 && !app.workspace.activeView.nodes.get(id)?.style.transform.includes('scale('), {id:imageId,x:imageStart});
     console.log('PASS remote image moves/resizes live before the final transaction is committed');
     // The pending skeleton is visible for an image whose bytes have not arrived.
     await b.evaluate(() => { const v = app.workspace.activeView; const missing = `@shared/${project.id}/assets/sha256-${'a'.repeat(64)}/pending.png`; v.change(() => v.add(window.OpaleBoard.create('image', { x: 800, y: 200, data: { file: missing } }))); });
@@ -117,6 +162,51 @@ async function start(name, email) {
     assert.equal(await a.evaluate(() => window.injected), undefined);
     assert.ok((await a.locator('.file-text').textContent()).includes('<script>'));
     console.log('PASS shared .txt opens as literal UTF-8 text without executing HTML');
+    const noteId = await a.evaluate(() => {
+      const id = project.createFile('note', 'Titre ensemble', '', 'Corps de la note.\n');
+      app.workspace.openPath(project.pathOf(project.file(id)), { mode: 'rich' });
+      return id;
+    });
+    await b.waitForFunction(id => !!project.file(id), noteId);
+    await b.evaluate(id => app.workspace.openPath(project.pathOf(project.file(id)), { newTab: true, mode: 'rich' }), noteId);
+    const output = path.resolve(process.env.OPALE_TEST_OUTPUT || 'artifacts'); fs.mkdirSync(output, { recursive: true });
+    for (const [page, mode] of [[a, 'rich'], [b, 'reading']]) {
+      await page.waitForFunction(() => app.workspace.activeNote?.loaded);
+      await page.evaluate(mode => app.workspace.activeNote.setMode(mode), mode);
+      const points = await page.evaluate(() => {
+        const v = app.workspace.activeNote;
+        function edge(node, first) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const r = range.getBoundingClientRect();
+          return { x: first ? r.left + .1 : r.right - .1, y: (r.top + r.bottom) / 2 };
+        }
+        return [edge(v.titleEl, true), edge(v.body.querySelector('p'), false)];
+      });
+      for (const [start, end] of [points, [...points].reverse()]) {
+        await page.evaluate(() => getSelection().removeAllRanges());
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(end.x, end.y, { steps: 12 });
+        await page.mouse.up();
+        await page.waitForFunction(() => /Titre ensemble\s+Corps de la note\./.test(getSelection().toString()), null, { timeout: 2000 }).catch(async error => {
+          console.log('Selection debug:', mode, start, end, await page.evaluate(() => {
+            const s = getSelection();
+            return [s.toString(), s.anchorNode?.textContent, s.focusNode?.textContent, document.activeElement.className];
+          }));
+          throw error;
+        });
+        await page.keyboard.press('Control+c');
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        assert.match(copied, /Titre ensemble\s+Corps de la note\./, mode);
+      }
+    }
+    await a.screenshot({ path: path.join(output, 'note-selection-apres.png') });
+    const title = a.locator('.note-view:visible .inline-title');
+    await title.fill('Titre renommé');
+    await title.press('Enter');
+    await b.waitForFunction(() => app.workspace.activeNote.titleEl.textContent === 'Titre renommé');
+    console.log('PASS mouse selects and copies note title and body in both directions in rich and reading modes; title rename still syncs');
     fs.rmSync(path.join(temp, 'drive', 'offline-all'));
     // Preserve a reproducible screenshot outside the disposable test profile.
     const output = path.resolve('artifacts'); fs.mkdirSync(output, { recursive: true });
