@@ -6,7 +6,7 @@ import { installDesign } from '../design/editor.js';
 // carets, pointers and selections of the others are drawn on top.
 import { app, bus, h, Meta, showMenu, toast } from '../core.js';
 import { NoteView, noteDocumentActions } from '../note.js';
-import { BoardView, getPath, setPath } from '../board/view.js';
+import { BoardView, clampZoom, getPath, setPath } from '../board/view.js';
 import { place } from '../board/render.js';
 import { caretPoint, closeSuggest } from '../editing.js';
 import { toShown, toSource } from '../links.js';
@@ -342,7 +342,7 @@ export class SharedNoteView extends NoteView {
     this.modeBtn.title = reading ? 'Passer en édition (Ctrl+E)' : 'Passer en lecture (Ctrl+E)';
     this.modeBtn.innerHTML = reading ? '<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16Z"/></svg>' : '<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/></svg>';
     this.el.dataset.mode = this.mode;
-    if (document.activeElement !== this.titleEl) this.titleEl.textContent = this.fileName();
+    this.updateTitleText(this.fileName());
     this.syncTitleStyle();
   }
   onFiles() { this.updateHeader(); this.updateBanner(); app.workspace.renderTabs(); }
@@ -350,7 +350,11 @@ export class SharedNoteView extends NoteView {
     if (!this.project) return;
     const wanted = this.titleEl.textContent.replace(/\s+/g, ' ').replace(/[\\/]/g, '-').trim();
     const file = this.project.file(this.fileId);
-    if (!file || !wanted || wanted === file.name) { this.titleEl.textContent = this.fileName(); return; }
+    if (!file || !wanted || wanted === file.name) {
+      const title = this.fileName();
+      if (this.titleEl.textContent !== title) this.titleEl.textContent = title;
+      return;
+    }
     this.project.rename(this.fileId, wanted);
   }
   setPath(path) { this.path = path; this.updateHeader(); }
@@ -380,13 +384,13 @@ export class SharedNoteView extends NoteView {
   }
   stats() { const meta = Meta.extract(this.content); return { words: meta.words, chars: meta.chars, backlinks: 0 }; }
   destroy() {
-    this.typebar?.destroy();
     for (const off of this.offs || []) off();
     if (this.onSelection) document.removeEventListener('selectionchange', this.onSelection);
     if (this.bar) this.bar.destroy();
     if (this.sendSoon) this.sendSoon.cancel();
+    this.drawSoon?.cancel();
     this.pushText();
-    this.images.reset(); closeSuggest();
+    super.destroy();
   }
 }
 
@@ -416,8 +420,11 @@ export class SharedBoardView extends BoardView {
     this.actions.prepend(this.bar.el);
     this.header.after(this.bar.pill);
     this.othersLayer = h('div.collab-board-layer', { 'aria-hidden': 'true' });
+    this.otherBoxes = h('div');
+    this.otherPointers = new Map();
+    this.othersLayer.append(this.otherBoxes);
     this.stage.append(this.othersLayer);
-    this.sendSoon = throttle(() => this.sendPresence(), 32);
+    this.sendSoon = throttle(() => this.sendPresence(), 16);
     this.drawSoon = throttle(() => this.drawOthers(), 16);
     const p = this.project;
     const mine = (effects) => {
@@ -436,8 +443,10 @@ export class SharedBoardView extends BoardView {
       p.on('status', () => this.bar.render()),
       follow.on(() => this.followNow()),
     );
-    this.stage.addEventListener('pointermove', (event) => { this.pointer = this.toWorld(event.clientX, event.clientY); this.project.touch(); this.sendSoon(); }, { passive: true });
-    this.stage.addEventListener('pointerleave', () => { this.pointer = null; this.sendSoon(); });
+    this.stage.addEventListener('pointermove', (event) => { this.pointer = { x: event.clientX, y: event.clientY }; this.project.touch(); this.sendSoon(); }, { passive: true });
+    const clearPointer = () => { this.pointer = null; this.sendSoon.cancel(); this.sendPresence(); };
+    this.stage.addEventListener('pointerleave', clearPointer);
+    this.stage.addEventListener('pointercancel', clearPointer);
     const stopFollow = () => { if (follow.is(p)) follow.stop(); };
     this.stage.addEventListener('pointerdown', stopFollow, true);
     this.stage.addEventListener('wheel', stopFollow, { capture: true, passive: true });
@@ -670,22 +679,37 @@ export class SharedBoardView extends BoardView {
     if (!this.project || !this.loaded || app.workspace.activeView !== this) return;
     const r = this.stageRect();
     const center = this.toWorld(r.left + r.width / 2, r.top + r.height / 2);
-    const data = { kind: 'board', cursor: this.pointer ? { x: Math.round(this.pointer.x), y: Math.round(this.pointer.y) } : null, sel: [...this.selection].slice(0, 60), view: { x: Math.round(center.x), y: Math.round(center.y), k: +this.camera.k.toFixed(3) }, gesture: null, editing: this.editing ? this.editing.el.id : null };
+    const pointer = this.pointer;
+    const inside = pointer && pointer.x >= r.left && pointer.x < r.right && pointer.y >= r.top && pointer.y < r.bottom;
+    const cursor = inside ? this.toWorld(pointer.x, pointer.y) : null;
+    const data = { kind: 'board', cursor, sel: [...this.selection].slice(0, 60), view: { x: Math.round(center.x), y: Math.round(center.y), k: this.camera.k }, gesture: null, editing: this.editing ? this.editing.el.id : null };
     const tx = this.history.tx;
     if (tx) {
       data.gesture = [];
       for (const id of tx.before.keys()) { const el = this.byId.get(id); if (el && el.kind !== 'connector') data.gesture.push({ id, x: Math.round(el.x), y: Math.round(el.y), w: Math.round(el.w), h: Math.round(el.h), r: el.rotation || 0 }); if (data.gesture.length >= 40) break; }
     }
+    const snapshot = JSON.stringify(data);
+    if (snapshot === this.lastPresence) return;
+    this.lastPresence = snapshot;
     this.project.setPresence(this.fileId, data);
   }
-  onShow() { super.onShow(); this.sendPresence && this.sendPresence(); }
+  onShow() { super.onShow(); this.sendPresence(); this.drawSoon?.(); this.followNow(); }
+  clearBoardPresence() {
+    this.pointer = null;
+    this.lastPresence = null;
+    this.followCamera = null;
+    this.sendSoon?.cancel();
+    if (this.project?.ownPresence?.doc === this.fileId) this.project.setPresence(null, { cursor: null });
+  }
+  onHide() { super.onHide(); this.clearBoardPresence(); }
   // Pointers, selections and gestures of the others, in this person's view:
   // everything travels in board coordinates, so zoom and position differ freely.
   drawOthers() {
-    if (!this.othersLayer || !this.project) return;
+    if (!this.othersLayer || !this.project || app.workspace.activeView !== this) return;
     const r = this.stageRect();
     const screen = (x, y) => ({ x: this.camera.x + x * this.camera.k, y: this.camera.y + y * this.camera.k });
     const out = [];
+    const visiblePointers = new Set();
     // Restore last frame's transient transforms from the durable document.
     for (const id of this.liveGestureIds || []) { const el = this.byId.get(id), node = this.nodes.get(id); if (el && node) { node.style.transformOrigin = ''; place(this, el, node); } }
     this.liveGestureIds = new Set();
@@ -714,25 +738,46 @@ export class SharedBoardView extends BoardView {
         const a = screen(item.x, item.y);
         out.push(h('div.collab-box.is-ghost', { style: `--who:${person.color};left:${a.x}px;top:${a.y}px;width:${item.w * this.camera.k}px;height:${item.h * this.camera.k}px;transform:rotate(${item.r}deg)` }));
       }
-      if (presence.cursor) {
+      if (Number.isFinite(presence.cursor?.x) && Number.isFinite(presence.cursor?.y)) {
         const a = screen(presence.cursor.x, presence.cursor.y);
         if (a.x < -40 || a.y < -40 || a.x > r.width + 40 || a.y > r.height + 40) continue;
-        out.push(h(`div.collab-pointer${idle}`, { style: `--who:${person.color};left:${a.x}px;top:${a.y}px` },
-          h('span.collab-pointer-arrow', { html: '<svg width="16" height="18" viewBox="0 0 16 18"><path d="M1 1 15 8.5 8.6 10 5.6 16.6Z" fill="var(--who)" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>' }),
-          tag(person, presence.editing ? ' écrit…' : '')));
+        visiblePointers.add(person.id);
+        let pointer = this.otherPointers.get(person.id);
+        if (!pointer) {
+          pointer = h('div.collab-pointer', { style: `--who:${person.color}` },
+            h('span.collab-pointer-arrow', { html: '<svg width="16" height="18" viewBox="0 0 16 18"><path d="M1 1 15 8.5 8.6 10 5.6 16.6Z" fill="var(--who)" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>' }), tag(person));
+          this.othersLayer.append(pointer);
+          this.otherPointers.set(person.id, pointer);
+        }
+        pointer.classList.toggle('is-idle', !!idle);
+        pointer.style.transform = `translate(${a.x}px, ${a.y}px)`;
+        const label = `${person.name}${presence.editing ? ' écrit…' : ''}`;
+        if (pointer.lastElementChild.textContent !== label) pointer.lastElementChild.textContent = label;
       }
     }
-    this.othersLayer.replaceChildren(...out);
+    this.otherBoxes.replaceChildren(...out);
+    for (const [id, pointer] of this.otherPointers) {
+      if (visiblePointers.has(id)) continue;
+      pointer.remove();
+      this.otherPointers.delete(id);
+    }
   }
   followNow() {
-    if (!this.project || !follow.is(this.project) || app.workspace.activeView !== this) return;
+    if (!this.project || !follow.is(this.project) || app.workspace.activeView !== this) { this.followCamera = null; return; }
     const presence = this.project.session.presence.get(follow.target.id);
     if (!presence) return;
     if (presence.doc && presence.doc !== this.fileId) { const file = this.project.file(presence.doc); if (file) this.goTo(file); return; }
     if (!presence.view) return;
     const r = this.stageRect();
-    const k = Math.max(0.05, Math.min(8, presence.view.k || 1));
-    this.animateCamera({ x: r.width / 2 - presence.view.x * k, y: r.height / 2 - presence.view.y * k, k }, 220);
+    const scale = presence.view.k;
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    const k = clampZoom(scale);
+    const { x, y } = presence.view;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const camera = `${follow.target.id}:${r.width}:${r.height}:${x}:${y}:${k}`;
+    if (camera === this.followCamera) return;
+    this.followCamera = camera;
+    this.animateCamera({ x: r.width / 2 - x * k, y: r.height / 2 - y * k, k }, 220);
     this.bar.render();
   }
   goTo(file) { if (file.kind !== 'folder') app.workspace.openPath(this.project.pathOf(file)); }
@@ -742,9 +787,11 @@ export class SharedBoardView extends BoardView {
     this.crumbs.replaceChildren(...crumbsFor(this));
   }
   destroy() {
+    this.clearBoardPresence();
     for (const off of this.offs || []) off();
     if (this.bar) this.bar.destroy();
     if (this.sendSoon) this.sendSoon.cancel();
+    this.drawSoon?.cancel();
     if (this.history.open) this.history.commit();
     this.syncNow && this.syncNow();
     super.destroy();

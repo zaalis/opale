@@ -102,7 +102,8 @@ export class Project extends Emitter {
   // -------------------------------------------------------------- presence
   // `doc`: the file being looked at; `data`: what the view wants to show.
   setPresence(doc, data) {
-    this.ownPresence = { ...(this.ownPresence || {}), doc, ...data, name: this.me.name, email: this.me.email, color: this.me.color, state: this.idle ? 'idle' : 'active' };
+    const previous = this.ownPresence?.doc === doc ? this.ownPresence : {};
+    this.ownPresence = { ...previous, doc, ...data, name: this.me.name, email: this.me.email, color: this.me.color, state: this.idle ? 'idle' : 'active' };
     this.session.setPresence(this.ownPresence);
   }
   touch() {

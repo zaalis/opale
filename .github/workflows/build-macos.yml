@@ -1,0 +1,38 @@
+name: Build macOS
+on:
+  push:
+    branches: [macOS]
+    paths:
+      - '.github/workflows/build-macos.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore Google desktop configuration
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.OPALE_GOOGLE_CLIENT_JSON }}
+        run: |
+          test -n "$GOOGLE_CLIENT_JSON"
+          printf '%s' "$GOOGLE_CLIENT_JSON" > lib/google-client.json
+      - name: Show available disk space
+        run: df -h
+      - name: Build universal application and DMG
+        run: bash native/build.sh --universal --dmg
+      - name: Archive application
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Opale.app dist/Opale-macOS-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Opale-macOS-universal
+          path: |
+            dist/*.dmg
+            dist/Opale-macOS-universal.zip
+          if-no-files-found: error
+          retention-days: 7

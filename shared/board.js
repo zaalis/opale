@@ -5,9 +5,9 @@
 // written as a text card whose text is a readable fallback, with the details
 // under an "opale" key that other applications ignore.
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./meta.js'));
-  else root.OpaleBoard = factory(root.OpaleMeta);
-})(typeof self !== 'undefined' ? self : this, function (Meta) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./meta.js'), require('./chromatic.js'));
+  else root.OpaleBoard = factory(root.OpaleMeta, root.OpaleChromatic);
+})(typeof self !== 'undefined' ? self : this, function (Meta, Chromatic) {
   'use strict';
 
   const VERSION = 1;
@@ -53,6 +53,7 @@
     connector: { w: 0, h: 0, style: { color: '#64748b', width: 2, dash: 'solid', path: 'curve', start: 'none', end: 'arrow' }, data: { label: '', relation: '' } },
     stroke: { w: 0, h: 0, style: { color: '#1f2937', width: 4, opacity: 1, tool: 'pen' }, data: { points: [] } },
     image: { w: 320, h: 240, style: { radius: 6, opacity: 1 }, data: { file: '', alt: '' } },
+    chromatic: { w: 200, h: 200, style: {}, data: { imageId: '', colors: [] } },
     note: { w: 360, h: 280, style: { fill: '' }, data: { file: '', subpath: '' } },
     file: { w: 260, h: 72, style: {}, data: { file: '' } },
     link: { w: 320, h: 96, style: {}, data: { url: '', title: '' } },
@@ -79,6 +80,7 @@
     scale: { w: 520, h: 150, style: {}, data: { left: '', right: '', steps: 5, marks: [] } },
     activity: { w: 420, h: 300, style: {}, data: { type: 'choice', question: '', options: [], answers: [], revealed: false } },
   };
+  const isChromaticPair = (group) => String(group || '').startsWith('chromatic:');
   const KIND_NAMES = Object.keys(KINDS);
 
   // What each element turns into in the file: [JSON Canvas type, field].
@@ -119,6 +121,15 @@
     el.rotation = ((finite(el.rotation) % 360) + 360) % 360;
     const d = el.data;
     switch (el.kind) {
+      case 'image':
+        d.annotations = (Array.isArray(d.annotations) ? d.annotations : []).filter(isObject).slice(0, 200).map(item => ({
+          id: str(item.id) || newId(), x: clamp(finite(item.x, 0.5), 0, 1), y: clamp(finite(item.y, 0.5), 0, 1), text: str(item.text).slice(0, 10000),
+        }));
+        break;
+      case 'chromatic':
+        d.imageId = str(d.imageId);
+        d.colors = Chromatic.normalize(d.colors);
+        break;
       case 'stroke':
         d.points = (Array.isArray(d.points) ? d.points : []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [round(finite(p[0])), round(finite(p[1])), round(clamp(finite(p[2], 0.5), 0, 1))]);
         break;
@@ -212,6 +223,7 @@
       case 'emoji': return d.char;
       case 'mermaid': return `\`\`\`mermaid\n${d.source}\n\`\`\``;
       case 'poll': case 'activity': return [d.question, ...d.options.map((option) => `- ${option.text} (${option.votes})`)].join('\n');
+      case 'chromatic': return 'Roue chromatique\n' + Chromatic.summary(d.colors);
       case 'wheel': return d.entries.map((entry) => `- ${entry}`).join('\n');
       case 'scale': return `${d.left} ⟷ ${d.right}`;
       case 'ui': return d.text;
@@ -610,7 +622,7 @@
 
   return {
     VERSION, KINDS, KIND_NAMES, SIDES, PRESETS, STICKY_COLORS,
-    newId, clone, color, create, normalize, emptyDoc, serialize, parse, fallbackText,
+    newId, clone, color, isChromaticPair, create, normalize, emptyDoc, serialize, parse, fallbackText,
     fileRefs, rewriteFileRefs,
     center, rotatePoint, bounds, union, intersects, contains, sidePoint, facingSide, endPoint, connectorPath, distanceToPolyline,
     smoothPoints, strokeOutline, fitStroke, bulkLines, planMarkdown,

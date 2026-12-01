@@ -77,6 +77,7 @@ function createOpale(options = {}) {
   const state = { vault: null, port: 0, activeNote: '', pendingOpen: '', hadClient: false, exitTimer: null };
   const google = options.google || new GoogleAccount();
   const miro = options.miro || new MiroAccount();
+  const figma = options.figma || new (require('./lib/figma-account').FigmaAccount)();
   const miroService = new MiroService(miro, options.miroOptions);
   const miroInfo = () => ({ ...miroService.info(), redirectUri: `http://127.0.0.1:${state.port}/oauth/miro` });
   const sync = new SyncService({ account: google, drive: options.drive || new DriveClient(google), interval: options.syncInterval, device: options.device });
@@ -277,10 +278,10 @@ function createOpale(options = {}) {
       const body = await ctx.json(); const vault = needVault();
       const folder = typeof body.folder === 'string' ? cleanRelative(body.folder, { allowRoot: true }) : vault.newNoteFolder(body.source);
       // `ext: 'canvas'` creates a moodboard instead of a note.
-      const ext = body.ext === 'canvas' ? 'canvas' : 'md';
-      const name = String(body.name || (ext === 'canvas' ? 'Moodboard' : 'Sans titre')).replace(/\.(md|canvas)$/i, '');
+      const ext = ['canvas', 'op'].includes(body.ext) ? body.ext : 'md';
+      const name = String(body.name || (ext === 'canvas' ? 'Moodboard' : ext === 'op' ? 'Maquette' : 'Sans titre')).replace(/\.(md|canvas|op)$/i, '');
       const target = body.exact ? Meta.joinPath(folder, `${name}.${ext}`) : vault.uniquePath(folder, name, ext);
-      const content = typeof body.content === 'string' ? body.content : ext === 'canvas' ? Board.serialize(Board.emptyDoc()) : '';
+      const content = typeof body.content === 'string' ? body.content : ext !== 'md' ? Board.serialize(Board.emptyDoc()) : '';
       const entry = vault.write(target, content, { createOnly: true });
       return { path: entry.path, mtime: entry.mtime };
     },
@@ -369,6 +370,21 @@ function createOpale(options = {}) {
       const pdf = await require('./lib/presentation-import.js').convertPresentation(bytes, ext);
       ctx.res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length, 'Cache-Control': 'no-store' });
       ctx.res.end(pdf); return undefined;
+    },
+    'POST /api/pureref/import': async (ctx) => {
+      const pureRef = require('./lib/pureref.js');
+      const bytes = await readBody(ctx.req, pureRef.LIMIT);
+      try { return pureRef.decode(bytes); }
+      catch (error) { throw new VaultError(error instanceof RangeError ? 'Fichier PureRef incomplet ou invalide.' : error.message); }
+    },
+    'POST /api/pureref/export': async (ctx) => {
+      const pureRef = require('./lib/pureref.js');
+      const { elements } = await ctx.json();
+      let bytes;
+      try { bytes = pureRef.encode(elements); }
+      catch (error) { throw new VaultError(error.message); }
+      ctx.res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
+      ctx.res.end(bytes); return undefined;
     },
     // Import only public, validated raster images; never fetch local network addresses.
     'POST /api/image-from-url': async (ctx) => {
@@ -459,6 +475,18 @@ function createOpale(options = {}) {
       return miroService.startImport(vault, body.board, () => state.vault === vault);
     },
     // ------------------------------------------------ Google Drive integration
+    'POST /api/figma/import': async (ctx) => {
+      const vault = needVault(); const body = await ctx.json();
+      const oauth = !body.token; const token = oauth ? await figma.accessToken() : body.token;
+      return require('./lib/figma-import').importFigmaPreview(vault, body.link, token, () => state.vault === vault, { oauth });
+    },
+    'GET /api/figma': () => figma.info(),
+    'POST /api/figma/connect': () => { const url = figma.beginAuth(state.port); (options.openExternal || openExternal)(url); return { ok: true }; },
+    'POST /api/figma/disconnect': () => figma.disconnect(),
+    'POST /api/google-docs/import': async (ctx) => {
+      const vault = needVault(); const body = await ctx.json();
+      return require('./lib/google-doc-import').importGoogleDoc(google, vault, body.link, () => state.vault === vault);
+    },
     'GET /api/drive': () => sync.status(),
     'PUT /api/drive/client': async (ctx) => {
       const body = await ctx.json();
@@ -587,6 +615,15 @@ function createOpale(options = {}) {
     if (pathname === '/api/ping') return send(res, 200, { app: 'opale', version: VERSION });
     // Google sends the system browser back here after sign-in. The one-time
     // state value ties the answer to the request made from this window.
+    if (pathname === '/oauth/figma' && req.method === 'GET') {
+      try {
+        await figma.finishAuth(Object.fromEntries(url.searchParams));
+        return sendPage(res, 'Connexion Figma réussie', 'Votre compte est connecté à Opale. Revenez dans Paramètres → Plugins → Figma.');
+      } catch (error) {
+        figma.lastError = error instanceof VaultError ? error.message : 'Impossible de terminer la connexion Figma.';
+        return sendPage(res, 'Connexion Figma impossible', figma.lastError);
+      }
+    }
     if (pathname === '/oauth/miro' && req.method === 'GET') {
       try {
         await miro.finishAuth(Object.fromEntries(url.searchParams));

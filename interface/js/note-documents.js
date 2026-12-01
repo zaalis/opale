@@ -60,7 +60,7 @@ export async function exportNotePdf(view) {
     clone.style.position = 'relative'; clone.style.left = '0'; clone.style.top = '0';
     clone.querySelectorAll('.code-tools,.broken-dot').forEach(n => n.remove());
     const { PDFDocument } = await import('/vendor/pdf-lib/pdf-lib.mjs');
-    const pdf = await PDFDocument.create(); pdf.setTitle(titleName); pdf.setCreator('Opale 0.3.0');
+    const pdf = await PDFDocument.create(); pdf.setTitle(titleName); pdf.setCreator('Opale 0.4.0');
     const pageW = 794, pageH = 1123, margin = 52, contentH = pageH - 2 * margin;
     const bounds = stage.getBoundingClientRect(), lineRects = [];
     const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT); let textNode;

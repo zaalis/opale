@@ -331,6 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     let downloader = Downloader()
     var window: NSWindow!
     var webView: WKWebView!
+    var pinterestView: WKWebView!
+    var pinterestSplit: NSSplitView!
     var origin = ""
 
     // -------------------------------------------------------------- launch
@@ -398,8 +400,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 1320, height: 860))
         container.wantsLayer = true
         container.layer?.backgroundColor = pageBackground.cgColor
-        webView.frame = container.bounds
-        container.addSubview(webView)
+        pinterestSplit = NSSplitView(frame: container.bounds)
+        pinterestSplit.isVertical = true
+        pinterestSplit.dividerStyle = .thin
+        pinterestSplit.autoresizingMask = [.width, .height]
+        pinterestView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        pinterestSplit.addArrangedSubview(webView)
+        pinterestSplit.addArrangedSubview(pinterestView)
+        pinterestView.isHidden = true
+        container.addSubview(pinterestSplit)
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -421,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     // Messages from Opale's own page: the theme chosen (light or dark), board exports.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, isApp(webView.url), let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "pinterest", let command = body["command"] as? String { pinterestMessage(command); return }
         if body["type"] as? String == "exportBoard" { exportBoard(body); return }
         if body["type"] as? String == "pickFolder" { pickFolder(body); return }
         if body["close"] as? Bool == true { NSApp.terminate(nil); return }
@@ -429,6 +439,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         NSApp.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         window.backgroundColor = light ? lightBackground : windowBackground
         webView.underPageBackgroundColor = light ? lightBackground : pageBackground
+    }
+
+    private func pinterestMessage(_ command: String) {
+        switch command {
+        case "pinterest:toggle": pinterestView.isHidden.toggle()
+        case "pinterest:close": pinterestView.isHidden = true
+        case "pinterest:back": pinterestView.goBack()
+        case "pinterest:home": if let url = URL(string: "https://www.pinterest.com/") { pinterestView.load(URLRequest(url: url)) }
+        case "pinterest:reload": pinterestView.reload()
+        default: break
+        }
+        if !pinterestView.isHidden && pinterestView.url == nil, let url = URL(string: "https://www.pinterest.com/") { pinterestView.load(URLRequest(url: url)) }
+        let state = pinterestView.isHidden ? "pinterest:closed" : "pinterest:open"
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('opale-pinterest',{detail:'\(state)'}))", completionHandler: nil)
     }
 
     // ------------------------------------------------------- folder picker

@@ -1,11 +1,27 @@
 # Importer un moodboard Miro dans Opale
 
 Ouvrez un coffre, puis **Paramètres → Plugins → Miro**. Le rectangle Miro ouvre
-la configuration, la connexion et l’import. Aucun abonnement supplémentaire ni
-serveur public Opale n’est nécessaire pour ce fonctionnement local. L’accès reste
-soumis aux permissions de votre compte et de votre organisation Miro.
+la connexion et l’import. L’application officielle utilise un relais OAuth hébergé
+sur Cloudflare ; les tableaux sont ensuite lus par Opale et importés dans votre coffre.
+L’accès reste soumis aux permissions de votre compte et de votre organisation Miro.
 
-## Configuration, une seule fois sur cet ordinateur
+## Connexion officielle
+
+Cliquez sur **Connecter mon compte Miro**, choisissez l’organisation et l’équipe
+contenant vos tableaux, puis autorisez la lecture. Revenez dans Opale après la
+confirmation. Aucun secret client n’est à renseigner. Le secret de l’application
+officielle reste sur le relais Cloudflare ; les jetons de l’utilisateur sont
+conservés localement, protégés par le compte Windows.
+
+L’application Miro est actuellement privée et en brouillon : sa distribution et
+sa disponibilité dépendent des règles Miro et de l’autorisation de chaque équipe.
+La déconnexion efface les jetons locaux ; pour révoquer l’accès, retirez aussi
+Opale dans les paramètres Miro de l’équipe.
+
+## Configuration avancée : votre propre application Miro
+
+Cette section est facultative. Déployez-la uniquement si vous voulez utiliser
+vos propres identifiants au lieu de la connexion officielle.
 
 1. Connectez-vous au compte Miro voulu et ouvrez
    [Your apps](https://miro.com/app/settings/user-profile/apps).
@@ -32,8 +48,9 @@ soumis aux permissions de votre compte et de votre organisation Miro.
    refresh token. Un accès révoqué ou non renouvelable nécessite une reconnexion.
 
 Ne partagez pas le Client secret, les jetons ou le fichier local `miro.json`.
-Une déconnexion efface les jetons locaux et demande leur révocation à Miro ;
-si Miro est injoignable, le plugin indique comment retirer l’accès depuis Miro.
+Une déconnexion efface les jetons locaux. Pour une application personnelle, Opale
+demande également leur révocation à Miro ; sinon le plugin indique comment retirer
+l’accès depuis Miro.
 
 ## Import
 
@@ -80,12 +97,13 @@ petite fenêtre avec explication et référence.
 
 ## Dépannage
 
-- **Connexion refusée** : contrôlez Client ID, secret, `boards:read` et URI exacte,
-  puis reconnectez-vous. Après modification des permissions, autorisez de nouveau l’application.
+- **Connexion refusée** : vérifiez que l’application est autorisée pour l’équipe choisie.
+  Pour une application personnelle, contrôlez aussi Client ID, secret, `boards:read`
+  et URI exacte, puis reconnectez-vous.
 - **Tableau absent ou HTTP 403/404** : vérifiez le compte et l’équipe autorisés, ainsi
   que l’accès réel au tableau. Reconnectez-vous pour choisir une autre équipe.
-- **Port différent** : recopiez la nouvelle adresse de redirection dans Miro et
-  relancez la connexion. Gardez Opale ouvert pendant l’autorisation.
+- **Port différent** : avec une application personnelle, recopiez la nouvelle
+  adresse de redirection dans Miro. Gardez Opale ouvert pendant l’autorisation.
 - **HTTP 429** : Opale fait des tentatives espacées ; si la limite persiste, attendez
   avant de recommencer.
 - **Coffre changé pendant l’import** : ouvrez le coffre voulu et relancez l’import.

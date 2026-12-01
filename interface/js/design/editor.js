@@ -12,6 +12,7 @@ import {
   reportError,
   fileUrl,
   downloadFile,
+  showMenu,
 } from "../core.js";
 import { store } from "../store.js";
 import { uploadFile } from "../editing.js";
@@ -169,7 +170,7 @@ export class DesignController {
         h(
           "div",
           h("strong", "Opal Design"),
-          h("span", "Votre atelier à nœuds"),
+          h("button.design-mode-switch", { type: "button", "aria-label": "Choisir un atelier", onClick: (event) => { const r = event.currentTarget.getBoundingClientRect(); showMenu(r.left, r.bottom, [{ label: 'Atelier à nœuds · actuel', disabled: true }, { label: 'Nouvelle maquette interactive (.op)', run: () => this.newPrototype() }]); } }, "Votre atelier à nœuds ▾"),
         ),
       ),
       this.search,
@@ -306,6 +307,15 @@ export class DesignController {
       button.classList.toggle("active", active);
       button.setAttribute("aria-pressed", String(active));
     }
+  }
+  async newPrototype() {
+    if (this.view.shared) return toast('Les fichiers .op sont disponibles dans les coffres personnels.', { kind: 'error' });
+    try {
+      const doc = Board.emptyDoc();
+      const created = await api('/api/note', { method: 'POST', body: { folder: Meta.dirName(this.view.path), ext: 'op', name: 'Maquette', content: Board.serialize(doc) } });
+      await app.workspace.waitFor(created.path);
+      app.workspace.openPath(created.path);
+    } catch (error) { reportError(error); }
   }
   schedule() {
     clearTimeout(this.autoTimer);

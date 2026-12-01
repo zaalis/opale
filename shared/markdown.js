@@ -4,9 +4,9 @@
 // escaped, apart from a short list of attribute-less inline tags: a note can
 // come from anywhere, and the page rendering it can write to the whole vault.
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./meta.js'), require('./typography.js'));
-  else root.OpaleMarkdown = factory(root.OpaleMeta, root.OpaleTypography);
-})(typeof self !== 'undefined' ? self : this, function (Meta, Typography) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./meta.js'), require('./typography.js'), require('./chromatic.js'));
+  else root.OpaleMarkdown = factory(root.OpaleMeta, root.OpaleTypography, root.OpaleChromatic);
+})(typeof self !== 'undefined' ? self : this, function (Meta, Typography, Chromatic) {
   'use strict';
 
   const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -143,6 +143,11 @@
     const rest = []; let sized = false; let placed = false;
     for (const part of String(label || '').split(/\\?\|/)) {
       const value = part.trim();
+      const wheel = /^palette-(left|right):([a-f\d]{6}-\d{1,3}(?:,[a-f\d]{6}-\d{1,3}){0,7})$/i.exec(value);
+      if (wheel) {
+        const colors = Chromatic.normalize(wheel[2].split(',').map((part) => ({ hex: '#' + part.slice(0, 6), share: Number(part.slice(7)) })));
+        if (colors.length) { options.palette = colors; options.paletteSide = wheel[1].toLowerCase(); continue; }
+      }
       const size = !sized && sizeFrom(value);
       if (size) { options.width = size.width; options.height = size.height || ''; sized = true; continue; }
       const align = placed ? undefined : IMAGE_ALIGNS[value.toLowerCase()];
@@ -156,6 +161,8 @@
     const parts = [];
     if (options.alt) parts.push(options.alt);
     if (options.align) parts.push(options.align);
+    const colors = Chromatic.normalize(options.palette);
+    if (colors.length) parts.push(`palette-${options.paletteSide === 'left' ? 'left' : 'right'}:${colors.map(({ hex, share }) => `${hex.slice(1)}-${share}`).join(',')}`);
     if (options.width) parts.push(options.height ? `${options.width}x${options.height}` : String(options.width));
     return parts.join(separator);
   }
@@ -165,6 +172,8 @@
     const separator = raw.includes('\\|') ? '\\|' : '|';
     const apply = (label) => {
       const options = imageOptions(label);
+      if ('palette' in change) options.palette = change.palette;
+      if ('paletteSide' in change) options.paletteSide = change.paletteSide;
       if ('align' in change) options.align = change.align || '';
       if ('width' in change) { options.width = change.width ? String(Math.round(change.width)) : ''; options.height = ''; }
       return imageLabel(options, separator);
@@ -230,7 +239,10 @@
   }
 
   function imageTag(url, options, fallbackAlt, extra) {
-    return `<img class="embed-image${options.align ? ` align-${options.align}` : ''}" src="${escapeHtml(url)}" alt="${escapeHtml(options.alt || fallbackAlt || '')}"${attr('width', options.width)}${attr('height', options.height)}${extra}>`;
+    const img = `<img class="embed-image${!options.palette && options.align ? ` align-${options.align}` : ''}" src="${escapeHtml(url)}" alt="${escapeHtml(options.alt || fallbackAlt || '')}"${attr('width', options.width)}${attr('height', options.height)}${extra}>`;
+    if (!options.palette) return img;
+    const align = options.align ? ` align-${options.align}` : '';
+    return `<span class="chromatic-note-image${align}">${img}<span contenteditable="false" class="chromatic-note-wheel is-${options.paletteSide}">${Chromatic.svg(options.palette)}</span></span>`;
   }
 
 

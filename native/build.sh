@@ -82,7 +82,7 @@ if [ "$DMG" = 1 ]; then
   rm -rf "$STAGE"; mkdir -p "$STAGE"
   cp -R "$APP" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
-  hdiutil create -volname "Opale" -srcfolder "$STAGE" -ov -format UDZO "dist/Opale-$VERSION.dmg" >/dev/null
+  hdiutil create -volname "Opale" -srcfolder "$STAGE" -size 1g -ov -format UDZO "dist/Opale-$VERSION.dmg" >/dev/null
   rm -rf "$STAGE"
   echo "==> dist/Opale-$VERSION.dmg is ready"
 fi

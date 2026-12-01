@@ -86,11 +86,13 @@ function installFileDrop() {
     if (event.defaultPrevented || event.dataTransfer?.files.length || event.target.closest('.tree, .board-stage')) return;
     const url = droppedImageUrl(event.dataTransfer); const note = workspace.activeNote;
     if (!url || !note) return;
+    if (note.project?.readOnly) { event.preventDefault(); return; }
     event.preventDefault();
     const target = note.dropTargetAt(event.clientX, event.clientY);
     try {
       const { path } = await api('/api/image-from-url', { method: 'POST', body: { url, source: note.path } });
-      await workspace.waitFor(path); await note.insertAttachments([path], { target });
+      if (!note.shared) await workspace.waitFor(path);
+      await note.insertAttachments([path], { target });
       toast('Image ajoutée à la note.');
     } catch (error) { toast(error.message || String(error), { kind: 'error' }); }
   });

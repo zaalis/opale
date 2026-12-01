@@ -1,7 +1,9 @@
-import { app, h, Markdown, reportError, toast, closeMenu } from './core.js';
+import { app, h, icon as uiIcon, Markdown, openModal, reportError, showMenu, toast, closeMenu } from './core.js';
 import { store } from './store.js';
 import { findEmbeds } from './links.js';
 import { uploadFile } from './editing.js';
+import { drawInNote, mailMerge } from './ribbon-extras.js';
+import { droppedImageUrl } from './drop-image.js';
 import { decorate } from './renderer.js';
 
 const Type = window.OpaleTypography;
@@ -151,7 +153,12 @@ export class RichNote {
       for (const node of nodes) {
         const embeds = findEmbeds(source);
         const media = [...node.querySelectorAll('img.embed-image,.embed')].filter(n => !n.parentElement.closest('.embed'));
-        media.forEach((n, i) => { if (embeds[i]) { this.preserved.set(n, { source: embeds[i].raw, inline: true }); n.contentEditable = 'false'; } });
+        media.forEach((n, i) => {
+          if (!embeds[i]) return;
+          const atom = n.closest('.chromatic-note-image') || n;
+          this.preserved.set(atom, { source: embeds[i].raw, inline: true });
+          atom.contentEditable = 'false';
+        });
         this.preserved.set(node, { source, html: node.outerHTML, locked: protectedBlock });
         this.el.append(node);
       }
@@ -181,16 +188,50 @@ export class RichNote {
     this.el.addEventListener('paste', e => this.paste(e));
     this.el.addEventListener('drop', e => {
       // Browser HTML drops must pass through the same inert conversion.
+      if (droppedImageUrl(e.dataTransfer)) return;
       if (e.dataTransfer?.getData('text/html')) { e.preventDefault(); this.insertHTML(e.dataTransfer.getData('text/html')); }
     });
     for (const name of ['keyup', 'pointerup', 'input']) this.el.addEventListener(name, () => { this.remember(); view.typebar?.update(); });
   }
+  insertEmbeds(embeds, dropRange) {
+    const source = dropRange || this.bookmark;
+    const range = source && this.el.contains(source.commonAncestorContainer) ? source.cloneRange() : document.createRange();
+    if (!source || !this.el.contains(source.commonAncestorContainer)) range.selectNodeContents(this.el);
+    range.collapse(false);
+    const start = range.startContainer;
+    const atom = (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement)?.closest('[contenteditable="false"]');
+    if (atom && this.el.contains(atom)) range.setStartAfter(atom);
+
+    const fragment = document.createDocumentFragment();
+    const ctx = store.renderContext(this.view.path);
+    for (const embed of embeds) {
+      fragment.append(document.createTextNode(' '));
+      const rendered = h('div', { html: Markdown.renderInline(embed, ctx) });
+      for (const node of [...rendered.children]) {
+        node.contentEditable = 'false';
+        this.preserved.set(node, { source: embed, inline: true });
+      }
+      fragment.append(...rendered.childNodes);
+    }
+    fragment.append(document.createTextNode(' '));
+    const last = fragment.lastChild;
+    range.insertNode(fragment);
+    range.setStartAfter(last);
+    range.collapse(true);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    decorate(this.el);
+    this.changed({ step: true });
+  }
+
   changed(options = {}) { this.view.setContent(htmlToMarkdown(this.el, this.preserved), { step: !!(options.step || this.actionStep) }); this.remember(); }
   remember() { const s = getSelection(); if (s.rangeCount && this.el.contains(s.anchorNode) && this.el.contains(s.focusNode)) this.bookmark = s.getRangeAt(0).cloneRange(); }
   restore() {
+    const bookmark = this.bookmark?.cloneRange();
     this.el.focus({ preventScroll: true });
     const s = getSelection();
-    if (this.bookmark && this.el.contains(this.bookmark.commonAncestorContainer)) { s.removeAllRanges(); s.addRange(this.bookmark); }
+    if (bookmark && this.el.contains(bookmark.commonAncestorContainer)) { s.removeAllRanges(); s.addRange(bookmark); }
     if (!s.rangeCount || !this.el.contains(s.anchorNode)) { const r = document.createRange(); r.selectNodeContents(this.el); r.collapse(false); s.removeAllRanges(); s.addRange(r); }
     return s.getRangeAt(0);
   }
@@ -371,7 +412,10 @@ function titleSample(view) {
 export class TypographyBar {
   constructor(view) {
     this.view=view;
-    this.el=h('div.note-typebar',{role:'group','aria-label':'Mise en forme du texte'});
+    this.el=h('div.note-typebar',{role:'group','aria-label':'Outils de la note'});
+    this.groups = {};
+    const module = (id, label) => this.groups[id] = h('div.type-module', { role: 'group', 'aria-label': label, hidden: id !== 'home' });
+    let row = module('home', 'Accueil');
     this.pendingTarget=null;
     this.holdTarget=null;
     this.el.addEventListener('pointerdown',()=>{this.rememberTarget();view.rich?.remember();},true);
@@ -380,11 +424,9 @@ export class TypographyBar {
     this.el.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();e.stopPropagation();view.travel(e.key.toLowerCase()==='y'||e.shiftKey?1:-1);this.updateSoon();}});
     const button=(label,text,run)=>{
       const b=h('button.type-button',{type:'button',title:label,'aria-label':label,onClick:()=>this.run(run)},text);
-      b.addEventListener('pointerdown',e=>{view.rich?.remember();e.preventDefault();});this.el.append(b);return b;
+      b.addEventListener('pointerdown',e=>{view.rich?.remember();e.preventDefault();});row.append(b);return b;
     };
-    this.toggle=button('Édition enrichie','Aa',()=>{});
-    this.toggle.onclick=()=>{if(view.mode!=='rich'){this.activateRich();view.rich?.el.focus();}};
-    const field=(label,element)=>{element.setAttribute('aria-label',label);element.title=label;this.el.append(h('label.type-field',h('span.sr-only',label),element));return element;};
+    const field=(label,element)=>{element.setAttribute('aria-label',label);element.title=label;row.append(h('label.type-field',h('span.sr-only',label),element));return element;};
     this.font=field('Police d’écriture',h('select.type-font',h('option',{value:''},'Police…')));
     this.font.onchange=()=>{const font=this.font.value;if(font)this.run(r=>r.apply({font}));};
     fontCatalog().then(list=>{
@@ -400,7 +442,7 @@ export class TypographyBar {
     this.size.oninput=resize;
     this.weight=field('Épaisseur de police',h('select.type-weight',h('option',{value:''},'—'),...[100,200,300,400,500,600,700,800,900].map(w=>h('option',{value:w,selected:w===400},String(w)))));
     this.weight.onchange=()=>{const weight=Number(this.weight.value);if(weight)this.run(r=>r.apply({weight}));};
-    const sep=()=>this.el.append(h('span.type-sep',{'aria-hidden':'true'}));
+    const sep=()=>row.append(h('span.type-sep',{'aria-hidden':'true'}));
     const icon=(label,markup,run)=>{const b=button(label,'',run);b.classList.add('type-icon');b.innerHTML=markup;return b;};
     const bars=(widths)=>`<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="${widths}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
     sep();
@@ -410,11 +452,46 @@ export class TypographyBar {
     this.strike=icon('Barrer','<s>S</s>',r=>r.command('strikeThrough'));
     this.color=this.colorButton('Couleur du texte','color','#333333');
     this.highlight=this.colorButton('Couleur du surlignage','highlight','#facc15');
+    row.append(this.color,this.highlight);
     this.mark=icon('Surligner','▰',r=>r.apply({highlight:this.highlight.value}));
     sep();
-    this.block=field('Style de paragraphe',h('select.type-block',h('option',{value:''},'Mixte'),...[['p','Paragraphe'],['h1','Titre 1'],['h2','Titre 2'],['h3','Titre 3'],['blockquote','Citation']].map(([v,t])=>h('option',{value:v},t))));
+    this.block=field('Style de paragraphe',h('select.type-block',h('option',{value:''},'Mixte'),...[['p','Paragraphe'],...[1,2,3,4,5,6].map(level=>[`h${level}`,`Titre ${level}`]),['blockquote','Citation']].map(([v,t])=>h('option',{value:v},t))));
     this.block.onchange=()=>{const value=this.block.value;this.run(r=>r.command('formatBlock',value));};
     sep();
+    icon('Liste à puces','•',r=>r.command('insertUnorderedList'));
+    icon('Liste numérotée','1.',r=>r.command('insertOrderedList'));
+    icon('Effacer le style','T×',r=>{r.command('removeFormat');const range=r.restore();for(const span of [...r.el.querySelectorAll('span[data-opale]')])if(range.intersectsNode(span)&&range.comparePoint(span,0)===0&&range.comparePoint(span,span.childNodes.length)===0)span.replaceWith(...span.childNodes);r.changed({step:true});});
+    sep();
+    for (const [value,label,path] of [['left','Aligner à gauche','M2 3h12M2 7h8M2 11h10'],['center','Centrer','M2 3h12M4 7h8M3 11h10'],['right','Aligner à droite','M2 3h12M6 7h8M4 11h10'],['justify','Justifier','M2 3h12M2 7h12M2 11h12']]) icon(label,bars(path),r=>r.paragraph({align:value}));
+
+    row = module('insert', 'Insertion');
+    const action = (label, symbol, run) => {
+      const b = h('button.type-button.type-action', { type: 'button', onClick: () => Promise.resolve().then(run).catch(reportError) },
+        h('span', { html: uiIcon(symbol, 15) }), label);
+      b.addEventListener('pointerdown', event => event.preventDefault());
+      row.append(b); return b;
+    };
+    action('Image', 'image', () => view.chooseImages());
+    action('Lien web', 'link', () => this.insertLink());
+    action('Séparateur', 'outline', () => view.insertText('\n\n---\n\n'));
+    action('Modèle', 'template', () => app.commands.run('template:insert'));
+    action('Importer un PDF', 'book', () => import('./note-documents.js').then(m => m.pickPdf(view)));
+    action('Tableau', 'template', () => view.insertText('\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n|  |  |\n'));
+    action('Date', 'calendar', () => view.insertText(new Date().toLocaleDateString('fr-FR')));
+    action('Tâche', 'check', () => view.insertText('\n- [ ] Nouvelle tâche\n'));
+
+    row = module('draw', 'Dessin');
+    action('Zone de dessin', 'pencil', () => drawInNote(view));
+    action('Insérer une image', 'image', () => view.chooseImages());
+
+    row = module('design', 'Conception');
+    action('Texte normal', 'pencil', () => this.run(r => r.command('formatBlock', 'p')));
+    action('Titre 1', 'outline', () => this.run(r => r.command('formatBlock', 'h1')));
+    action('Titre 2', 'outline', () => this.run(r => r.command('formatBlock', 'h2')));
+    action('Citation', 'book', () => this.run(r => r.command('formatBlock', 'blockquote')));
+    action('Thème clair / sombre', 'eye', () => app.commands.run('theme:toggle'));
+
+    row = module('layout', 'Mise en page');
     this.aligns={};
     for(const [value,label,path] of [['left','Aligner à gauche','M2 3h12M2 7h8M2 11h10'],['center','Centrer','M2 3h12M4 7h8M3 11h10'],['right','Aligner à droite','M2 3h12M6 7h8M4 11h10'],['justify','Justifier','M2 3h12M2 7h12M2 11h12']]){
       this.aligns[value]=icon(label,bars(path),r=>r.paragraph({align:value}));
@@ -424,9 +501,80 @@ export class TypographyBar {
     this.spacing=field('Espacement des lettres en pixels',h('input',{type:'number',min:-2,max:20,step:0.5,value:0}));
     this.spacing.onchange=()=>{const spacing=Number(this.spacing.value);this.run(r=>r.apply({spacing}));};
     sep();
-    icon('Liste à puces','•',r=>r.command('insertUnorderedList'));
-    icon('Liste numérotée','1.',r=>r.command('insertOrderedList'));
-    icon('Effacer le style','T×',r=>{r.command('removeFormat');const range=r.restore();for(const span of [...r.el.querySelectorAll('span[data-opale]')])if(range.intersectsNode(span)&&range.comparePoint(span,0)===0&&range.comparePoint(span,span.childNodes.length)===0)span.replaceWith(...span.childNodes);r.changed({step:true});});
+    this.pageWidth = field('Largeur de la page', h('select', ...[['default','Par défaut'],['compact','Compacte'],['wide','Étendue']].map(([value,label]) => h('option', { value },label))));
+    this.pageWidth.onchange = () => { view.el.dataset.pageWidth = this.pageWidth.value; };
+    action('Exporter en PDF', 'download', () => import('./note-documents.js').then(m => m.exportNotePdf(view)));
+
+    row = module('references', 'Références');
+    action('Plan de la note', 'outline', () => app.layout.show('right', 'outline'));
+    action('Liens sortants', 'link-out', () => app.layout.show('right', 'outgoing'));
+    action('Rétroliens', 'link-in', () => app.layout.show('right', 'backlinks'));
+    action('Graphe local', 'graph', () => app.layout.show('right', 'graph'));
+    action('Note de bas de page', 'file-plus', () => view.insertText('[^1]\n\n[^1]: Texte de la note.'));
+    action('Lien vers une note', 'link', () => view.insertText('[[Nom de la note]]'));
+
+    row = module('mail', 'Publipostage');
+    action('Choisir les destinataires', 'users', () => mailMerge(view));
+    action('Insérer un champ', 'file-plus', () => view.insertText('{{Nom}}'));
+    action('Aperçu et export', 'download', () => mailMerge(view));
+
+    row = module('review', 'Révision');
+    this.undo = action('Annuler', 'back', () => view.travel(-1));
+    this.redo = action('Rétablir', 'forward', () => view.travel(1));
+    this.save = action('Enregistrer', 'check', () => view.flush().then(() => toast('Note enregistrée.')));
+    action('Statistiques', 'info', () => {
+      const { words, chars, backlinks } = view.stats();
+      toast(`${words} mots · ${chars} caractères · ${backlinks} rétroliens`);
+    });
+    action('Orthographe', 'check', () => { if (view.mode !== 'rich') this.activateRich(); view.rich.el.spellcheck = !view.rich.el.spellcheck; toast(view.rich.el.spellcheck ? 'Vérification orthographique activée.' : 'Vérification orthographique désactivée.'); });
+    action('Rechercher', 'search', () => app.commands.run('search:open'));
+
+    row = module('view', 'Affichage');
+    for (const [mode, label, symbol] of [['rich','Édition enrichie','pencil'],['live','Aperçu en direct','eye'],['source','Source Markdown','code'],['reading','Lecture','book']]) {
+      const control = action(label, symbol, () => {
+        if (mode === 'rich') this.activateRich();
+        else view.setMode(mode);
+      });
+      control.dataset.noteMode = mode;
+    }
+    action('Panneau des fichiers', 'sidebar-left', () => app.layout.toggle('left'));
+    action('Panneau latéral', 'sidebar-right', () => app.layout.toggle('right'));
+    action('Plan', 'outline', () => app.layout.show('right', 'outline'));
+
+    // Group controls into a compact ribbon with captions, preserving the
+    // actual controls and their event listeners.
+    const groupSpecs = {
+      home: [['Police', 3], ['Style', 7], ['Paragraphe', 8]],
+      insert: [['Illustrations', 1], ['Liens et contenu', 2], ['Insertion', 5]],
+      draw: [['Outils de dessin', 2]], design: [['Mise en forme du document', 4], ['Apparence', 1]],
+      layout: [['Paragraphe', 6], ['Page', 2]], references: [['Navigation et sources', 4], ['Références', 2]],
+      mail: [['Destinataires et champs', 2], ['Terminer', 1]], review: [['Historique', 3], ['Vérification', 3]], view: [['Vues', 4], ['Panneaux', 3]],
+    };
+    for (const [id, group] of Object.entries(this.groups)) {
+      const controls = [...group.children].filter(child => !child.classList.contains('type-sep'));
+      let offset = 0;
+      group.dataset.module = id;
+      group.replaceChildren(...groupSpecs[id].map(([label, count], index) => {
+        const items = controls.slice(offset, offset + count); offset += count;
+        return h('div.type-ribbon-group', { dataset: { group: String(index) } },
+          h('div.type-ribbon-caption', label), h('div.type-ribbon-controls', items));
+      }));
+    }
+    this.moduleButton = h('button.type-module-picker', { type:'button', 'aria-label':'Module de la barre d’outils', 'aria-haspopup':'menu', 'aria-expanded':'false' });
+    this.moduleButton.addEventListener('click', () => {
+      const rect = this.moduleButton.getBoundingClientRect();
+      showMenu(rect.left, rect.bottom + 4, Object.entries(this.groups).filter(([id]) => this.availableModule(id)).map(([id, group]) => ({
+        label: group.getAttribute('aria-label'), checked: this.activeModule === id, run: () => this.selectModule(id),
+      })), this.moduleButton);
+    });
+    const modules = h('div.type-modules', Object.values(this.groups));
+    modules.addEventListener('wheel', event => {
+      if (modules.scrollWidth <= modules.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      modules.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }, { passive: false });
+    this.el.append(this.moduleButton, modules);
+    this.selectModule('home');
     this.onSelection=()=>{
       if(app.workspace.activeView!==view){this.closeColor();return;}
       if(this.ownsControl(document.activeElement))return;
@@ -445,6 +593,37 @@ export class TypographyBar {
     this.onEscape=e=>{if(this.popover&&e.key==='Escape'){e.preventDefault();e.stopPropagation();const anchor=this.colorAnchor;this.closeColor();anchor?.focus();}};
     document.addEventListener('keydown',this.onEscape,true);
     this.onResize=()=>this.closeColor();window.addEventListener('resize',this.onResize);
+  }
+  availableModule(id) {
+    if (this.view.project?.readOnly || this.view.mode === 'reading') return ['references','view'].includes(id);
+    return true;
+  }
+  selectModule(id) {
+    this.activeModule = id;
+    for (const [key, group] of Object.entries(this.groups)) group.hidden = key !== id;
+    this.moduleButton.replaceChildren(h('span.type-module-symbol', { 'aria-hidden':'true' }, 'Aa'),
+      this.groups[id].getAttribute('aria-label'), h('span', { html: uiIcon('chevron-down', 13) }));
+  }
+  insertLink() {
+    const { view } = this;
+    const selection = view.rich?.bookmark?.toString();
+    const url = h('input', { type:'url', required:true, placeholder:'https://…', 'aria-label':'Adresse du lien' });
+    const label = h('input', { type:'text', value:selection || '', 'aria-label':'Texte du lien' });
+    const body = h('form.type-link-form', h('label', 'Adresse', url), h('label', 'Texte', label));
+    const dialog = openModal({ title:'Insérer un lien web', body });
+    body.append(h('button.btn.primary', { type:'submit' }, 'Insérer'));
+    body.addEventListener('submit', event => {
+      event.preventDefault();
+      const target = new URL(url.value);
+      if (!['https:', 'http:'].includes(target.protocol)) {
+        url.setCustomValidity('Saisissez une adresse HTTP ou HTTPS.'); url.reportValidity(); return;
+      }
+      const text = (label.value.trim() || target.hostname).replace(/[\\[\]]/g, '\\$&');
+      dialog.close();
+      view.insertText(`[${text}](${target.href.replace(/[()]/g, encodeURIComponent)})`);
+    });
+    url.addEventListener('input', () => url.setCustomValidity(''));
+    url.focus();
   }
   ownsControl(node){return !!node&&(this.el.contains(node)||this.popover?.contains(node));}
   updateSoon(){if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=null;this.update();});}
@@ -486,17 +665,17 @@ export class TypographyBar {
   colorButton(label,key,value){
     const b=h('button.type-button.type-color-button',{type:'button',title:label,'aria-label':label,'aria-haspopup':'dialog','aria-expanded':'false',value,style:`--swatch:${value}`},h('span.type-color-chip',{'aria-hidden':'true'}));
     b.addEventListener('pointerdown',e=>{this.view.rich?.remember();e.preventDefault();});
-    b.onclick=()=>this.toggleColor(b,key,label);this.el.append(b);return b;
+    b.onclick=()=>this.toggleColor(b,key,label);return b;
   }
   closeColor(){this.popover?.remove();this.popover=null;this.colorAnchor?.setAttribute('aria-expanded','false');this.colorAnchor=null;}
   toggleColor(anchor,key,label){
-    if(this.popover&&this.colorAnchor===anchor){this.closeColor();return;}
+    if(this.popover&&this.colorAnchor===anchor){this.closeColor();anchor.focus({preventScroll:true});return;}
     this.closeColor();closeMenu();if(this.view.project?.readOnly)return;
     const title=this.pendingTarget==='title'||this.selectionInside(this.view.titleEl);
     if(!title&&this.view.mode!=='rich')this.activateRich();
     if(!title)this.view.rich?.remember();
     const panel=h('div.type-color-popover',{role:'dialog','aria-label':label});
-    const close=h('button.type-button',{type:'button','aria-label':'Fermer la palette de couleurs',onClick:()=>this.closeColor()},'×');
+    const close=h('button.type-button',{type:'button','aria-label':'Fermer la palette de couleurs',onClick:()=>{this.closeColor();anchor.focus({preventScroll:true});}},'×');
     panel.append(h('div.type-color-header',h('strong',label),close));
     const apply=color=>{anchor.value=color;anchor.style.setProperty('--swatch',color);this.run(r=>r.apply({[key]:color}));};
     const grid=h('div.type-color-grid');
@@ -513,13 +692,18 @@ export class TypographyBar {
     const r=anchor.getBoundingClientRect();panel.style.left=`${Math.max(6,Math.min(r.left,innerWidth-panel.offsetWidth-6))}px`;panel.style.top=`${Math.min(r.bottom+6,innerHeight-panel.offsetHeight-6)}px`;
   }
   update(){
-    const v=this.view;this.el.hidden=v.mode==='reading'||!!v.project?.readOnly;this.toggle.setAttribute('aria-pressed',String(v.mode==='rich'));
+    const v=this.view;
+    if (!this.availableModule(this.activeModule)) this.selectModule('view');
+    for (const button of this.groups.view.querySelectorAll('[data-note-mode]')) {
+      button.disabled = !!v.project?.readOnly && button.dataset.noteMode !== 'reading';
+      button.setAttribute('aria-pressed', String(button.dataset.noteMode === v.mode));
+    }
     if(v.mode==='reading'||v.project?.readOnly){this.closeColor();return;}
     if(this.titleContext()){this.paint(titleSample(v));return;}
     if(v.mode!=='rich'||!v.rich){this.closeColor();this.clearPressed();return;}
     const r=v.rich;let range;
     const live=r.el.contains(document.activeElement)&&!this.ownsControl(document.activeElement)&&this.selectionInside(r.el);
-    const holding=this.ownsControl(document.activeElement)||!!this.editingControl;
+    const holding=this.ownsControl(document.activeElement)||!!this.editingControl||this.holdTarget==='body';
     if(live){range=getSelection().getRangeAt(0);r.remember();this.pendingTarget='body';}
     else if(holding&&r.bookmark&&r.el.contains(r.bookmark.commonAncestorContainer))range=r.bookmark;
     else{this.clearPressed();return;}

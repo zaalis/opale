@@ -157,7 +157,10 @@ export class Mesh {
   }
   async answer(id, sdp, linkId) {
     const link = this.newLink(id, 'answer', linkId);
-    link.pc.ondatachannel = (event) => this.wire(link, event.channel);
+    link.pc.ondatachannel = ({ channel }) => {
+      if (channel.label === 'opale') this.wire(link, channel);
+      else if (channel.label === 'opale-presence') this.wirePresence(link, channel);
+    };
     try {
       await link.pc.setRemoteDescription({ type: 'offer', sdp });
       link.remoteFp = fingerprintOf(sdp);
@@ -225,13 +228,17 @@ export class Mesh {
           const verdict = await api('/api/collab/verify', { method: 'POST', body: { project: this.project.id, hello: link.theirHello, proof: data.proof, nonce: link.hello.nonce, localFp: link.localFp, remoteFp: link.remoteFp } });
           if (!verdict.ok) { this.raw(link, { k: 'no', reason: verdict.reason }); throw new Error(`appareil refusé (${verdict.reason})`); }
           link.verified = verdict.member;
-          this.raw(link, { k: 'ok' });
+          this.raw(link, { k: 'ok', presenceChannel: true });
           this.maybeOpen(link);
           break;
         }
-        case 'ok': link.theyReady = true; this.maybeOpen(link); break;
+        case 'ok':
+          link.theyReady = true;
+          link.supportsPresenceChannel = data.presenceChannel === true;
+          this.maybeOpen(link);
+          break;
         case 'no': throw new Error(`cet ordinateur a été refusé (${data.reason})`);
-        case 'asset-get': if (link.ready) this.project.assets.send(link, data.id).catch(() => {}); break;
+        case 'asset-get': if (link.ready) this.project.assets.send(link, data.id); break;
         case 'asset-part': if (link.ready) this.project.assets.receive(link, data).catch(() => {}); break;
         case 'm': if (link.ready) this.session.message(link.peer, data.m); break;
         case 'bye': this.drop(link.peer, 'bye'); break;
@@ -247,7 +254,23 @@ export class Mesh {
     link.path = 'direct';
     this.describePath(link);
     this.session.peerOpen({ id: link.peer, email: link.verified.email, role: link.verified.role, name: link.verified.name || link.theirHello.name });
+    if (link.role === 'offer' && link.supportsPresenceChannel) {
+      // Older peers only get the original channel and keep receiving presence there.
+      try { this.wirePresence(link, link.pc.createDataChannel('opale-presence')); } catch { /* Fall back to the main channel. */ }
+    }
+    this.project.assets.peerOpen(link);
     this.project.changed();
+  }
+  wirePresence(link, channel) {
+    // A separate SCTP stream keeps presence out of the ordered queue for images.
+    if (link.presenceChannel) { channel.close(); return; }
+    link.presenceChannel = channel;
+    channel.onmessage = (event) => {
+      if (this.links.get(link.peer) !== link || !link.ready) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (message?.t === 'p') this.session.message(link.peer, message);
+    };
   }
   // Direct or through a relay: shown in the status details.
   async describePath(link) {
@@ -266,6 +289,10 @@ export class Mesh {
   send(id, message) {
     const link = this.links.get(id);
     if (!link || !link.ready) throw new Error('pas connecté');
+    if (message.t === 'p' && link.presenceChannel?.readyState === 'open') {
+      link.presenceChannel.send(JSON.stringify(message));
+      return;
+    }
     this.raw(link, { k: 'm', m: message });
   }
   close(id) {

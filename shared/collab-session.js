@@ -204,12 +204,15 @@
     // ------------------------------------------------------------ presence
     // `data` is whatever the views need (cursor, selection, gesture, viewport).
     setPresence(data) {
-      this.ownPresence = { ...data, at: this.clock.now() };
+      const at = Math.max(this.clock.now(), (this.ownPresence?.at ?? -Infinity) + 1);
+      this.ownPresence = { ...data, at };
       this.broadcast({ t: 'p', o: this.me.id, d: this.ownPresence });
     }
     receivePresence(peer, message) {
       const origin = String(message.o || peer.id);
       if (origin === this.me.id || !message.d || typeof message.d !== 'object') return;
+      // An older snapshot can arrive on the main stream after a live update.
+      if (Number.isFinite(message.d.at) && message.d.at < this.presence.get(origin)?.at) return;
       // Relay once to those who cannot hear the origin directly.
       if (origin === peer.id) for (const other of this.connected()) if (other.id !== peer.id && !other.links.includes(origin)) this.send(other.id, { t: 'p', o: origin, d: message.d });
       const info = origin === peer.id ? peer.info : (this.peers.get(origin) || {}).info;

@@ -1,3 +1,4 @@
+import { colorsFromImage, copyColors } from '../chromatic.js';
 import { fontCatalog } from '../typography.js';
 import { importPresentation, isPresentation } from './document-import.js';
 // Moodboard controls. All document edits use the view's transactions.
@@ -8,8 +9,15 @@ import { SHAPES, search as searchShapes, shapeSvg } from './shapes.js';
 import { searchEmoji, searchIcons, searchStickers, iconSvg, stickerSvg } from './stickers.js';
 import { WIDGETS } from './widgets.js';
 import { openExportDialog } from './export-dialog.js';
+import { importPureRef, openPureRefExport, isPureRef } from './pureref.js';
 
 const Board = window.OpaleBoard;
+const zoomPercent = new Intl.NumberFormat('fr-FR', { maximumSignificantDigits: 2 });
+function fileDropPosition(at, index, columns) {
+  if (!columns) return { x: at.x + index * 36, y: at.y + index * 36 };
+  const { w, h } = Board.KINDS.image;
+  return { x: at.x + (index % columns) * (w + 24), y: at.y + Math.floor(index / columns) * (h + 24) };
+}
 const NAMES = { text: 'Texte', sticky: 'Pense-bête', mdcard: 'Carte Markdown', shape: 'Forme', connector: 'Flèche', stroke: 'Dessin', image: 'Image', note: 'Note du coffre', file: 'Fichier', link: 'Lien', embed: 'Page intégrée', video: 'Vidéo', frame: 'Cadre', grid: 'Grille', code: 'Code', table: 'Tableau', kanban: 'Kanban', mindmap: 'Carte mentale', card: 'Tâche', flipcard: 'Carte recto-verso', usercard: 'Profil', timeline: 'Planning', comment: 'Commentaire', mermaid: 'Mermaid', poll: 'Sondage', wheel: 'Roue', scale: 'Échelle', activity: 'Activité', ui: 'Maquette' };
 const svgNS = 'http://www.w3.org/2000/svg';
 const button = (label, run) => h('button.btn.small', { type: 'button', onClick: run }, label);
@@ -58,7 +66,9 @@ export class BoardUi {
   update() {
     const v = this.view;
     this.updateHistory(); this.updateTools();
-    this.zoomLabel.textContent = `${Math.round(v.camera.k * 100)} %`;
+    const percent = v.camera.k * 100;
+    const zoom = percent >= 1 ? Math.round(percent) : percent >= 0.0001 ? zoomPercent.format(percent) : percent.toExponential(1).replace('.', ',');
+    this.zoomLabel.textContent = `${zoom} %`;
     this.saveLabel.textContent = v.conflict ? 'Conflit' : v.readOnly ? 'Lecture seule' : v.unsaved || v.saving ? 'Enregistrement…' : 'Enregistré';
     const { x, y, k } = v.camera;
     this.preview.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
@@ -111,7 +121,7 @@ export class BoardUi {
     this.inspector.append(button('Modifier', () => v.editElement(el)), iconButton('copy', 'Dupliquer', () => v.input.duplicate(v.selected, 32, true)), iconButton('pin', el.locked ? 'Déverrouiller' : 'Verrouiller', () => this.toggleLock()), iconButton('trash', 'Supprimer la sélection', () => v.change(() => v.remove(v.selected.filter((item) => !item.locked).map((item) => item.id)))));
   }
   style(field, value) { const v = this.view; v.change(() => { for (const el of v.selected.filter((el) => !el.locked)) { v.touch(el); el.style[field] = value; Board.normalize(el); } }); }
-  group(join) { const v = this.view; const id = join ? Board.newId() : ''; v.change(() => { for (const el of v.selected.filter((el) => !el.locked)) { v.touch(el); el.group = id; } }); }
+  group(join) { const v = this.view; const id = join ? Board.newId() : ''; v.change(() => { for (const el of v.selected.filter((el) => !el.locked && !Board.isChromaticPair(el.group))) { v.touch(el); el.group = id; } }); }
   toggleLock() { const v = this.view; const locked = !v.selected.every((el) => el.locked); v.change(() => { for (const el of v.selected) { v.touch(el); el.locked = locked; } }); }
   order(mode) {
     const v = this.view;
@@ -125,17 +135,80 @@ export class BoardUi {
       v.syncOrder();
     });
   }
+  async addChromatic(image) {
+    const v = this.view;
+    const existing = () => v.doc.elements.find((item) => item.kind === 'chromatic' && item.data.imageId === image.id);
+    if (v.readOnly || existing()) return;
+    const file = image.data.file;
+    try {
+      const colors = await colorsFromImage(v.nodeOf(image.id)?.querySelector('.b-image img'));
+      if (v.readOnly || v.byId.get(image.id) !== image || image.data.file !== file || existing()) return;
+      const wheel = Board.create('chromatic', {
+        x: image.x + image.w + 16, y: image.y + Math.max(0, image.h - 200),
+        layer: image.layer, data: { imageId: image.id, colors },
+      });
+      this.addElements([wheel]);
+      const stage = v.stageRect();
+      const limit = v.toScreen(wheel.x + wheel.w, wheel.y + wheel.h);
+      if (limit.x > stage.right || limit.y > stage.bottom) {
+        const bounds = Board.union([Board.bounds(image), Board.bounds(wheel)]);
+        v.zoomToBox(bounds, true, Math.min(56, stage.width / 8, stage.height / 8), v.camera.k);
+      }
+    } catch (error) { reportError(error); }
+  }
+
+  chromaticMenu(el) {
+    if (!el || !['image', 'chromatic'].includes(el.kind)) return [];
+    const v = this.view;
+    const wheel = el.kind === 'chromatic' ? el : v.doc.elements.find((item) => item.kind === 'chromatic' && item.data.imageId === el.id);
+    const image = el.kind === 'image' ? el : v.byId.get(el.data.imageId);
+    const paired = Board.isChromaticPair(el.group);
+    const editable = (item) => item && !item.locked && !v.layer(item.layer).locked;
+    const bothSelected = image && wheel && v.selection.size === 2 && v.selection.has(image.id) && v.selection.has(wheel.id);
+    const setPair = (group) => v.change(() => {
+      for (const item of [image, wheel]) { v.touch(item); item.group = group; }
+      if (group) wheel.layer = image.layer;
+    });
+    return [
+      image && !wheel && { label: 'Ajouter une roue chromatique', disabled: v.readOnly || !editable(image), run: () => this.addChromatic(image) },
+      wheel && { label: 'Copier les couleurs (HEX et %)', run: () => copyColors(wheel.data.colors) },
+      bothSelected && !paired && !image.group && !wheel.group && {
+        label: 'Verrouiller l’image et la roue ensemble',
+        disabled: v.readOnly || !editable(image) || !editable(wheel),
+        run: () => setPair('chromatic:' + Board.newId()),
+      },
+      paired && image && wheel && {
+        label: 'Déverrouiller l’image et la roue',
+        disabled: v.readOnly || !editable(image) || !editable(wheel),
+        run: () => { setPair(''); v.select([el.id]); },
+      },
+      paired && (!image || !wheel) && { label: 'Dissocier la roue chromatique', disabled: v.readOnly || !editable(el), run: () => v.change(() => { v.touch(el); el.group = ''; }) },
+    ];
+  }
+
   contextMenu(event, el) {
     const v = this.view;
     const widget = el && WIDGETS[el.kind];
     showMenu(event.clientX, event.clientY, [
+      el && el.kind === 'image' && { label: 'Annoter cette image…', icon: 'pencil', disabled: v.readOnly || el.locked || v.layer(el.layer)?.locked, run: async () => {
+        const node = v.nodeOf(el.id);
+        if (!node) return;
+        const rect = node.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+        const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+        const text = await promptText({ title: 'Annoter l’image', label: 'Votre annotation', confirm: 'Ajouter' });
+        const current = v.byId.get(el.id);
+        if (!text || v.readOnly || !current || current.kind !== 'image' || current.locked || v.layer(current.layer)?.locked) return;
+        v.mutate(current, data => { (data.annotations ||= []).push({ id: Board.newId(), x, y, text }); });
+      } },
+      ...this.chromaticMenu(el),
       ...(widget && widget.menu ? widget.menu(v, el, event.target) || [] : []),
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Ouvrir le fichier', run: () => this.openElement(el) },
       el && el.data.file && !['note', 'board'].includes(el.kind) && { label: 'Télécharger le fichier', run: () => downloadFile(el.data.file) },
-      el && { label: 'Modifier', run: () => v.editElement(el), disabled: v.readOnly },
+      el && el.kind !== 'chromatic' && { label: 'Modifier', run: () => v.editElement(el), disabled: v.readOnly },
       el && { label: 'Dupliquer', run: () => v.input.duplicate(v.selected, 32, true), disabled: v.readOnly },
-      el && { label: 'Grouper', run: () => this.group(true), disabled: v.readOnly },
-      el && { label: 'Dégrouper', run: () => this.group(false), disabled: v.readOnly },
+      el && !v.selected.some((item) => Board.isChromaticPair(item.group)) && { label: 'Grouper', run: () => this.group(true), disabled: v.readOnly },
+      el && !v.selected.some((item) => Board.isChromaticPair(item.group)) && { label: 'Dégrouper', run: () => this.group(false), disabled: v.readOnly },
       el && { label: el.locked ? 'Déverrouiller' : 'Verrouiller', run: () => this.toggleLock(), disabled: v.readOnly },
       el && { label: 'Premier plan', run: () => this.order('front'), disabled: v.readOnly },
       el && { label: 'Arrière-plan', run: () => this.order('back'), disabled: v.readOnly },
@@ -148,9 +221,10 @@ export class BoardUi {
     const v = this.view;
     if (v.readOnly || !elements.length) return [];
     v.change(() => { for (const el of elements) v.add(el, el.kind === 'frame' ? 0 : v.doc.elements.length); });
-    if (options.select !== false) v.select(elements.map((el) => el.id));
-    else v.clearSelection();
-    v.stage.focus();
+    if (options.select !== false) {
+      v.select(elements.map((el) => el.id));
+      if (app.workspace.activeView === v) v.stage.focus();
+    }
     return elements;
   }
   placeItem(item, at = this.view.viewCenter()) {
@@ -230,13 +304,10 @@ export class BoardUi {
     }
     paths = ordinary;
     if (this.view.shared) {
-      const copied = [];
-      for (const path of paths) {
-        copied.push(await this.shareFile(path));
-      }
-      paths = copied;
+      paths = await Promise.all(paths.map((path) => this.shareFile(path)));
     }
-    const elements = paths.filter((path) => store.has(path)).map((path, i) => { const kind = Meta.kindOf(path); const sharedAsset = /^@shared\/[^/]+\/assets\//.test(path); return Board.create(['image', 'video'].includes(kind) || (kind === 'note' && !sharedAsset) ? kind : 'file', { x: at.x + i * 36, y: at.y + i * 36, data: { file: path } }); });
+    const columns = paths.every((path) => Meta.kindOf(path) === 'image') ? Math.ceil(Math.sqrt(paths.length)) : 0;
+    const elements = paths.filter((path) => store.has(path)).map((path, i) => { const kind = Meta.kindOf(path); const sharedAsset = /^@shared\/[^/]+\/assets\//.test(path); return Board.create(['image', 'video'].includes(kind) || (kind === 'note' && !sharedAsset) ? kind : 'file', { ...fileDropPosition(at, i, columns), data: { file: path } }); });
     return this.addElements(elements, options);
   }
   importPreview(at, file) {
@@ -253,17 +324,20 @@ export class BoardUi {
   }
   async dropFiles(files, at) {
     if (this.view.readOnly) return;
+    const batch = [...files];
+    const columns = batch.every((file) => Meta.kindOf(file.name) === 'image') ? Math.ceil(Math.sqrt(batch.length)) : 0;
     // Every drop reserves its place immediately, before any network request.
-    await Promise.all([...files].map(async (file, index) => {
-      const spot = { x: at.x + index * 36, y: at.y + index * 36 };
+    await Promise.all(batch.map(async (file, index) => {
+      const spot = fileDropPosition(at, index, columns);
       const done = isPresentation(file.name) ? () => {} : this.importPreview(spot, file);
       try {
         if (isPresentation(file.name)) await importPresentation(this, file, spot);
+        else if (isPureRef(file.name)) await importPureRef(this, file, spot, { select: false });
         else if (/\.(drawio|xml)$/i.test(file.name)) { const result = await window.OpaleBoardDrawio.importText(await file.text(), spot); this.importResult(result, { select: false }); }
         else if (/\.(mmd|mermaid)$/i.test(file.name)) this.importMermaid(await file.text(), spot, { select: false });
         else {
           const path = await uploadFile(file, this.view.path);
-          await app.workspace.waitFor(path);
+          if (!this.view.shared) await app.workspace.waitFor(path);
           await this.addVaultFiles([path], spot, { select: false });
         }
       } catch (error) { reportError(error); }
@@ -275,7 +349,8 @@ export class BoardUi {
     const done = this.importPreview(at);
     try {
       const { path } = await api('/api/image-from-url', { method: 'POST', body: { url, source: this.view.path } });
-      await app.workspace.waitFor(path); await this.addVaultFiles([path], at, { select: false });
+      if (!this.view.shared) await app.workspace.waitFor(path);
+      await this.addVaultFiles([path], at, { select: false });
     } catch (error) { reportError(error); }
     finally { done(); }
   }
@@ -289,13 +364,18 @@ export class BoardUi {
   importDialog() {
     if (this.view.readOnly) return;
     const text = h('textarea.text-input.board-source', { 'aria-label': 'Source Mermaid ou draw.io', placeholder: 'flowchart LR\n  A[Idée] --> B[Projet]' });
-    const file = h('input', { type: 'file', accept: '.drawio,.xml,.mmd,.mermaid,.canvas,.pdf,.pptx,.ppt', 'aria-label': 'Fichier à importer' });
+    const file = h('input', { type: 'file', accept: '.drawio,.xml,.mmd,.mermaid,.canvas,.pdf,.pptx,.ppt,.pur', 'aria-label': 'Fichier à importer' });
     let busy = false;
     const run = async () => {
       if (busy) return; busy = true; submit.disabled = true;
       try {
         const selected = file.files[0];
         if (selected && isPresentation(selected.name)) { modal.close(); await importPresentation(this, selected, this.view.viewCenter()); return; }
+        if (selected && isPureRef(selected.name)) {
+          const imported = await importPureRef(this, selected, this.view.viewCenter());
+          if (imported) { modal.close(); this.view.zoomToSelection(); }
+          return;
+        }
         const source = selected ? await selected.text() : text.value;
         let result;
         if (selected && /\.canvas$/i.test(selected.name)) {
@@ -312,7 +392,7 @@ export class BoardUi {
       } catch (error) { reportError(error); } finally { busy = false; submit.disabled = false; }
     };
     const submit = button('Importer', run);
-    const modal = this.modal({ title: 'Importer un document ou un diagramme', body: h('div.form', h('p', 'PDF et PowerPoint : toutes les pages sur une rangée. Mermaid, draw.io et JSON Canvas : éléments modifiables.'), file, text), footer: [submit] }); text.focus();
+    const modal = this.modal({ title: 'Importer un document ou un diagramme', body: h('div.form', h('p', 'PDF et PowerPoint : toutes les pages sur une rangée. Mermaid, draw.io et JSON Canvas : éléments modifiables.'), h('p', 'PureRef 2 (.pur) : images intégrées et textes modifiables.'), file, text), footer: [submit] }); text.focus();
   }
   editMermaid(el) { this.editSource('Diagramme Mermaid', el.data.source || '', (source) => this.view.mutate(el, (d) => { d.source = source; })); }
   convertMermaid(el) {
@@ -381,6 +461,7 @@ export class BoardUi {
       { label: 'Masquer le texte des pense-bêtes', checked: v.doc.settings.privateMode, run: () => v.setMeta((doc) => { doc.settings.privateMode = !doc.settings.privateMode; }) },
       'separator',
       { label: 'Exporter le moodboard (.canvas)', run: () => download(Meta.baseName(v.path), Board.serialize(v.doc), 'application/json') },
+      { label: 'Exporter vers PureRef (.pur)', run: () => openPureRefExport(v) },
       { label: 'Exporter en PDF (.pdf)', run: () => this.exportVisual('pdf') },
       { label: 'Exporter en PNG (.png)', run: () => this.exportVisual('png') },
       { label: 'Exporter en JPG (.jpg)', run: () => this.exportVisual('jpg') },
