@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "version": "0.3.0",
-  "buildId": "fc8eea1491c016937c580c77eb1bac6fc7bbb407c309e970691eff181e369dfe",
-  "builtAt": 1795013876016,
-  "file": "Opale_0.3.0_linux-amd64.tar.gz",
-  "bytes": 68616317,
-  "sha256": "4683aeaaff475a6ba5140057618d10623a93afc5de0843d423864e6905285e61",
+  "version": "0.4.0",
+  "buildId": "42e281658c931861dcd336a6e91681b43b789b9ddb92104ccd24d81cbc4dcc4a",
+  "builtAt": 1796125320023,
+  "file": "Opale_0.4.0_linux-amd64.tar.gz",
+  "bytes": 68630614,
+  "sha256": "4d5dbbf79544ac16c1c9f41836465c0839d8f95a41a8666e7ba4570ff4180d74",
   "deb": {
-    "file": "Opale_0.3.0_amd64.deb",
-    "bytes": 68589202,
-    "sha256": "f9cae03fb0e2c86338cd02366fa23a9ebbfa354904cd900df8444d9feaa6a1e5"
+    "file": "Opale_0.4.0_amd64.deb",
+    "bytes": 68610938,
+    "sha256": "978e8c580bffa0d217c32eac81526edd59e773e144b1665cb3785b5ab29c4b2e"
   }
 }
