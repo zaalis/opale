@@ -8,7 +8,7 @@ macOS (AppKit + WKWebView).
 Un coffre Obsidian existant s'ouvre tel quel (Opale range ses réglages dans `.opale/`
 et ne touche pas à `.obsidian/`).
 
-Cette branche est la cible macOS, en version 0.3.0. Les sources communes suivent
+Cette branche est la cible macOS, en version 0.4.0. Les sources communes suivent
 l’édition Linux/Windows du même numéro ; seuls changent la fenêtre native, les
 raccourcis (⌘), les noms propres au système (Finder, Corbeille) et les polices.
 

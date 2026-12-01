@@ -6,7 +6,7 @@
     const {app,api} = await import(`${location.origin}/js/core.js`);
     const {settingsUi} = await import(`${location.origin}/js/settings.js`);
     const {fontCatalog} = await import(`${location.origin}/js/typography.js`);
-    const created = await api('/api/note',{method:'POST',body:{name:'Typographie Linux',content:'# Opale Linux 0.3.0\n\nUne vieille maison familiale.\n\nDeuxième paragraphe.\n'}});
+    const created = await api('/api/note',{method:'POST',body:{name:'Typographie Linux',content:'# Opale Linux 0.4.0\n\nUne vieille maison familiale.\n\nDeuxième paragraphe.\n'}});
     await app.workspace.waitFor(created.path); app.workspace.openPath(created.path,{mode:'rich'});
     await wait(()=>app.workspace.activeView?.rich);
     const view = app.workspace.activeView;
@@ -36,9 +36,9 @@
     assert(String.fromCharCode(...data.slice(0,5))==='%PDF-','Native PDF invalid');
     await api('/api/file?name=native-typography.pdf&source='+encodeURIComponent(view.path),{method:'PUT',body:exported,raw:true});
     settingsUi.open('about');
-    assert(document.querySelector('.about-version').textContent==='Version 0.3.0','Native version mismatch');
+    assert(document.querySelector('.about-version').textContent==='Version 0.4.0','Native version mismatch');
     document.querySelector('.modal-backdrop button[aria-label="Fermer"]').click();
     app.settings.theme='light';settingsUi.apply();await new Promise(r=>setTimeout(r,300));
-    window.webkit.messageHandlers.validation.postMessage('PASS native WebKit 0.3.0: rich editor, font/size/weight/italic/color/highlight, save/reopen, 104 local font catalogue, actual PDF export and About version');
+    window.webkit.messageHandlers.validation.postMessage('PASS native WebKit 0.4.0: rich editor, font/size/weight/italic/color/highlight, save/reopen, 104 local font catalogue, actual PDF export and About version');
   } catch(e) { window.webkit.messageHandlers.validation.postMessage('FAIL '+e.message+': '+e.stack); }
 })();
