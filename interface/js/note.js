@@ -12,6 +12,10 @@ import { displayOf, findEmbeds, followEdit, LinkDoctor, sourceOf, toShown, toSou
 import { bindNoteInteractions, decorate } from './renderer.js';
 import { RichNote, TypographyBar } from './typography.js';
 import { bindPageSelection } from './note-selection.js';
+import { historyUi } from './history.js';
+import { openFloatingNote } from './floating-note.js';
+import { assistantUi } from './assistant.js';
+import { isRemote } from './remote.js';
 
 const Type = window.OpaleTypography;
 const TITLE_STYLE = 'opale-titre';
@@ -57,15 +61,15 @@ function highlightSource(text) {
     if (fence) { out.push(`<span class="s-code">${esc(line)}</span>`); if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && line.trim() === mark[1]) fence = null; continue; }
     if (mark) { fence = mark[1]; out.push(`<span class="s-code">${esc(line)}</span>`); continue; }
     let html = esc(line)
-      .replace(/(`+)(?!`)(.+?)\1/g, '<span class="s-code">$&</span>')
-      .replace(/(!?\[\[)([^\[\]]+?)(\]\])/g, '<span class="s-mark">$1</span><span class="s-link">$2</span><span class="s-mark">$3</span>')
-      .replace(/(!?\[)([^\[\]]*)(\]\()([^)\s]+)(\))/g, '<span class="s-mark">$1</span><span class="s-link">$2</span><span class="s-mark">$3</span><span class="s-url">$4</span><span class="s-mark">$5</span>')
+      .replace(/(`+)(?!`)(.+?)\1/g, (m) => `<span class="s-code">${m}</span>`)
+      .replace(/(!?\[\[)([^\[\]]+?)(\]\])/g, (_, a, b, c) => `<span class="s-mark">${a}</span><span class="s-link">${b}</span><span class="s-mark">${c}</span>`)
+      .replace(/(!?\[)([^\[\]]*)(\]\()([^)\s]+)(\))/g, (_, a, b, c, d, e) => `<span class="s-mark">${a}</span><span class="s-link">${b}</span><span class="s-mark">${c}</span><span class="s-url">${d}</span><span class="s-mark">${e}</span>`)
       .replace(/(^|\s)(#[\p{L}\p{N}_\-\/]+)/gu, (m, pre, tag) => (/^#\d+$/.test(tag) ? m : `${pre}<span class="s-tag">${tag}</span>`))
-      .replace(/(\*\*|__|~~|==)(?=\S)(.+?)\1/g, '<span class="s-mark">$1</span><span class="s-strong">$2</span><span class="s-mark">$1</span>')
-      .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<span class="s-url">$2</span>');
+      .replace(/(\*\*|__|~~|==)(?=\S)(.+?)\1/g, (_, mark, inner) => `<span class="s-mark">${mark}</span><span class="s-strong">${inner}</span><span class="s-mark">${mark}</span>`)
+      .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, (_, pre, url) => `${pre}<span class="s-url">${url}</span>`);
     const heading = /^( {0,3}#{1,6})(\s.*)?$/.exec(line);
     if (heading && (heading[2] !== undefined || line.trim().length === heading[1].trim().length)) html = `<span class="s-heading">${html}</span>`;
-    else html = html.replace(/^(\s*)((?:&gt;\s?)+)/, '$1<span class="s-mark">$2</span>').replace(/^(\s*)([-*+]|\d+[.)])(\s+)(\[.\])?/, (m, indent, bullet, gap, task) => `${indent}<span class="s-mark">${bullet}</span>${gap}${task ? `<span class="s-task">${task}</span>` : ''}`);
+    else html = html.replace(/^(\s*)((?:&gt;\s?)+)/, (_, indent, q) => `${indent}<span class="s-mark">${q}</span>`).replace(/^(\s*)([-*+]|\d+[.)])(\s+)(\[.\])?/, (m, indent, bullet, gap, task) => `${indent}<span class="s-mark">${bullet}</span>${gap}${task ? `<span class="s-task">${task}</span>` : ''}`);
     out.push(html);
   }
   return out.join('\n');
@@ -102,6 +106,7 @@ export class NoteView {
     this.content = ''; this.saved = ''; this.mtime = 0; this.loaded = false;
     this.history = []; this.historyIndex = -1; this.lastPush = 0;
     this.blocks = []; this.active = null; this._lines = null;
+    this.lastLivePos = null; this.destroyed = false;
     this.saving = false; this.pendingMtime = null; this.conflict = false;
     this.saveSoon = debounce(() => this.save(), 650);
     this.images = new ImageLayer(this);
@@ -118,7 +123,9 @@ export class NoteView {
     this.modeBtn = iconButton('book', 'Basculer lecture / édition (Ctrl+E)', () => this.toggleReading());
     this.moreBtn = iconButton('more', 'Plus d’options', (event) => this.openMenu(event));
     this.moreBtn.setAttribute('aria-haspopup','menu');this.moreBtn.setAttribute('aria-expanded','false');
-    this.header = h('div.view-header', h('div.view-nav', this.backBtn, this.forwardBtn), this.crumbs, h('div.view-actions', this.modeBtn, this.moreBtn));
+    this.historyBtn = iconButton('history', 'Historique des versions', () => historyUi.openModal(this.path)); this.aiBtn = iconButton('sparkles', 'Assistant IA', () => assistantUi.open());
+    if (isRemote) { this.historyBtn.hidden = true; this.aiBtn.hidden = true; }
+    this.header = h('div.view-header', h('div.view-nav', this.backBtn, this.forwardBtn), this.crumbs, h('div.view-actions', this.historyBtn, this.aiBtn, this.modeBtn, this.moreBtn));
     this.banner = h('div.note-banner', { hidden: true });
     this.titleEl = h('div.inline-title', { contentEditable: 'plaintext-only', spellcheck: false, role: 'textbox', 'aria-label': 'Titre de la note' });
     this.titleEl.addEventListener('keydown', (event) => {
@@ -273,6 +280,7 @@ export class NoteView {
   async load(options = {}) {
     try {
       const note = await api(`/api/note?path=${encodeURIComponent(this.path)}`);
+      if (this.destroyed) return;
       this.content = this.saved = note.content; this.mtime = note.mtime; this.loaded = true; this._lines = null;
       this.history = [{ text: this.content }]; this.historyIndex = 0;
       this.render();
@@ -280,6 +288,7 @@ export class NoteView {
       else if (typeof options.line === 'number') this.scrollToLine(options.line, true);
       if (options.focusTitle) this.focusTitle();
     } catch (error) {
+      if (this.destroyed) return;
       this.body.replaceChildren(h('div.empty-state', h('p', error.status === 404 ? 'Cette note n’existe plus.' : `Impossible d’ouvrir la note : ${error.message}`)));
     }
   }
@@ -516,8 +525,11 @@ export class NoteView {
     });
     textarea.addEventListener('copy', (event) => this.copyShown(event, false));
     textarea.addEventListener('cut', (event) => this.copyShown(event, true));
+    textarea.addEventListener('keyup', () => { this.lastLivePos = this.liveCaretPos(); });
+    textarea.addEventListener('mouseup', () => { this.lastLivePos = this.liveCaretPos(); });
     textarea.addEventListener('blur', () => {
       const active = this.active;
+      if (active && this.active === active) this.lastLivePos = this.liveCaretPos();
       // Switching window keeps the block open; clicking elsewhere closes it.
       setTimeout(() => { if (active && this.active === active && document.activeElement !== textarea) this.commitActive(); }, 0);
     });
@@ -603,8 +615,23 @@ export class NoteView {
     }
   }
 
+  liveCaretPos() {
+    const active = this.active;
+    if (!active || !active.textarea) return null;
+    const block = this.blocks[active.index];
+    if (!block) return null;
+    const lines = this.lines();
+    let offset = 0;
+    for (let i = 0; i < block.start; i++) offset += lines[i].length + 1;
+    const rawPos = active.objects ? toSource(active.spans, active.textarea.selectionStart) : active.textarea.selectionStart;
+    offset += active.head.length + rawPos;
+    const before = this.content.slice(0, offset);
+    return { line: before.split('\n').length - 1, column: before.length - before.lastIndexOf('\n') - 1 };
+  }
+
   commitActive() {
     if (!this.active) return;
+    this.lastLivePos = this.liveCaretPos() || this.lastLivePos;
     const { ephemeral, textarea } = this.active;
     this.active = null;
     closeSuggest();
@@ -754,6 +781,25 @@ export class NoteView {
   // The textarea the user is typing in, if any (used by formatting commands).
   activeTextarea() { return this.mode === 'source' ? this.sourceArea : this.active ? this.active.textarea : null; }
 
+  // Map a selection in an editor textarea back to the exact Markdown range.
+  // Live mode hides embeds behind one display symbol, so its span map is used
+  // to expand a selected symbol back to the complete embed source.
+  sourceRangeForTextarea(textarea, start, end) {
+    if (this.mode === 'source' && textarea === this.sourceArea) return { start, end };
+    const active = this.active;
+    if (this.mode !== 'live' || !active || active.textarea !== textarea) return null;
+    const block = this.blocks[active.index];
+    if (!block) return null;
+    const lines = this.lines();
+    let base = 0;
+    for (let i = 0; i < block.start; i++) base += lines[i].length + 1;
+    const toRaw = (offset) => active.objects ? toSource(active.spans, offset) : offset;
+    return {
+      start: base + active.head.length + toRaw(start),
+      end: base + active.head.length + toRaw(end),
+    };
+  }
+
   // Used for a file dropped anywhere over the application, not only over the
   // textarea. In the live view the files land where they were dropped
   // (`options.target`, from dropTargetAt); otherwise at the caret if there is
@@ -769,18 +815,83 @@ export class NoteView {
 
   // At the caret when there is one, otherwise as a new paragraph at the end.
   insertText(text) {
-    if (this.mode === 'rich' && this.rich) { this.rich.command('insertHTML', Markdown.render(text, store.renderContext(this.path))); return; }
+    if (this.project?.readOnly) return;
+    if (this.mode === 'reading') this.setMode(this.editMode || 'live');
+    const raw = String(text || '').replace(/\r\n?/g, '\n');
+    if (this.mode === 'rich' && this.rich) {
+      const blocks = Markdown.liveBlocks(raw);
+      if (blocks.length === 1 && blocks[0].token.type === 'paragraph' && !/\n/.test(raw) && !findEmbeds(raw).length) {
+        this.rich.command('insertHTML', Markdown.renderInline(raw, store.renderContext(this.path)));
+        return;
+      }
+      const range = this.rich.restore();
+      range.deleteContents();
+      const lines = raw.split('\n');
+      const context = store.renderContext(this.path);
+      const fragment = document.createDocumentFragment();
+      let lastNode = null;
+      for (const block of blocks) {
+        const source = lines.slice(block.start, block.end + 1).join('\n');
+        const container = h('div', { html: Markdown.renderToken(block.token, context) });
+        for (const del of container.querySelectorAll('del')) { const strike = document.createElement('strike'); strike.append(...del.childNodes); del.replaceWith(strike); }
+        const protectedBlock = !['paragraph', 'heading', 'list', 'blockquote'].includes(block.token.type) || !!container.querySelector('.math,.footnote-ref,.callout');
+        let nodes = [...container.children];
+        if (nodes.length !== 1 || protectedBlock) {
+          const wrapper = h('div.rich-preserved', { contentEditable: 'false', title: 'Bloc conservé — modifiable en mode source' });
+          wrapper.append(...container.childNodes);
+          nodes = [wrapper];
+        }
+        for (const node of nodes) {
+          const embeds = findEmbeds(source);
+          const media = [...node.querySelectorAll('img.embed-image,.embed')].filter((n) => !n.parentElement.closest('.embed'));
+          media.forEach((n, i) => {
+            if (!embeds[i]) return;
+            const atom = n.closest('.chromatic-note-image') || n;
+            this.rich.preserved.set(atom, { source: embeds[i].raw, inline: true });
+            atom.contentEditable = 'false';
+          });
+          this.rich.preserved.set(node, { source, html: node.outerHTML, locked: protectedBlock });
+          lastNode = node;
+          fragment.append(node);
+        }
+      }
+      range.insertNode(fragment);
+      if (this.rich.el.firstElementChild?.contentEditable === 'false') this.rich.el.prepend(document.createTextNode('\u200b'));
+      if (this.rich.el.lastElementChild?.contentEditable === 'false') this.rich.el.append(document.createTextNode('\u200b'));
+      if (lastNode) {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(lastNode);
+        nextRange.collapse(true);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      decorate(this.rich.el);
+      this.rich.changed({ step: true });
+      this.typebar?.update();
+      return;
+    }
+    if (this.mode === 'live' && !this.active && this.lastLivePos) {
+      this.activateAt(this.lastLivePos.line, this.lastLivePos.column);
+    }
     const textarea = this.activeTextarea();
     if (textarea) {
       const { selectionStart: from, selectionEnd: to, value } = textarea;
       const left = from > 0 && !/\s/.test(value[from - 1]) ? ' ' : '';
       const right = to < value.length && !/\s/.test(value[to]) ? ' ' : '';
       textarea.focus();
-      textarea.setRangeText(left + text + right, from, to, 'end');
+      textarea.setRangeText(left + raw + right, from, to, 'end');
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      if (this.mode === 'live' && /\n/.test(raw)) {
+        this.lastLivePos = this.liveCaretPos();
+        this.commitActive();
+        if (this.lastLivePos) this.activateAt(this.lastLivePos.line, this.lastLivePos.column);
+      } else if (this.mode === 'live') {
+        this.lastLivePos = this.liveCaretPos();
+      }
       return;
     }
-    this.setContent(this.content.trimEnd() ? `${this.content.trimEnd()}\n\n${text}\n` : `${text}\n`);
+    this.setContent(this.content.trimEnd() ? `${this.content.trimEnd()}\n\n${raw}\n` : `${raw}\n`);
     if (this.mode !== 'source') this.render();
   }
 
@@ -903,15 +1014,18 @@ export class NoteView {
     } else this.render();
   }
 
-  async save() {
+  async save(options = {}) {
     if (!this.loaded || this.conflict || this.content === this.saved) return;
     if (this.saving) { this.saveSoon(); return; }
     this.saving = true;
     const text = this.content;
     try {
       // While the window is closing, the request must be allowed to outlive it.
-      const result = await api('/api/note', { method: 'PUT', body: { path: this.path, content: text, baseMtime: this.mtime }, keepalive: !!app.unloading && text.length < 60000 });
+      const body = { path: this.path, content: text, baseMtime: this.mtime };
+      if (options?.reason) body.reason = options.reason;
+      const result = await api('/api/note', { method: 'PUT', body, keepalive: !!app.unloading && text.length < 60000 });
       this.mtime = result.mtime; this.saved = text;
+      app.docSync?.notifyNoteSaved?.(this.path, { mtime: result.mtime, content: text });
     } catch (error) {
       if (error.code === 'conflict') this.showConflict(error.data.current);
       else if (error.status === 404 || error.code === 'missing') reportError(new Error('La note a été déplacée ou supprimée : enregistrement impossible.'));
@@ -925,8 +1039,27 @@ export class NoteView {
     }
   }
 
-  flush() { this.saveSoon.cancel(); return this.save(); }
+  flush(options = {}) { this.saveSoon.cancel(); return this.save(options); }
   get dirty() { return this.content !== this.saved; }
+
+  async reloadFromDisk() {
+    this.saveSoon.cancel();
+    this.pendingMtime = null;
+    if (this.active) this.active = null;
+    let note;
+    try { note = await api(`/api/note?path=${encodeURIComponent(this.path)}`); } catch (error) { reportError(error); return; }
+    if (this.destroyed) return;
+    this.content = this.saved = note.content;
+    this.mtime = note.mtime;
+    this.loaded = true;
+    this._lines = null;
+    this.history = [{ text: this.content }];
+    this.historyIndex = 0;
+    this.lastPush = 0;
+    this.clearConflict();
+    this.render();
+    bus.emit('note-content', this);
+  }
 
   // The index reports a new version of this file.
   onFileChanged(entry) {
@@ -1130,10 +1263,9 @@ export class NoteView {
     const rect = event.currentTarget.getBoundingClientRect();
     const bookmarked = app.bookmarks.includes(this.path);
     showMenu(rect.right - 220, rect.bottom + 4, [
-      { label: 'Édition enrichie', checked: this.mode === 'rich', run: () => this.setMode('rich') },
+      { label: 'Édition', checked: this.mode === 'rich', run: () => this.setMode('rich') },
       { label: 'Aperçu en direct', checked: this.mode === 'live', run: () => this.setMode('live') },
       { label: 'Mode source', checked: this.mode === 'source', run: () => this.setMode('source') },
-      { label: 'Mode lecture', checked: this.mode === 'reading', run: () => this.setMode('reading'), hint: 'Ctrl+E' },
       'separator',
       ...noteDocumentActions(this),
       'separator',
@@ -1141,10 +1273,14 @@ export class NoteView {
       { label: 'Déplacer vers…', icon: 'folder', run: () => app.explorer.moveDialog(this.path) },
       { label: bookmarked ? 'Retirer des signets' : 'Ajouter aux signets', icon: 'bookmark', run: () => app.panels.toggleBookmark(this.path) },
       { label: 'Ouvrir le graphe local', icon: 'graph', run: () => app.panels.showRight('graph') },
+      !isRemote ? 'separator' : null,
+      !isRemote ? { label: 'Historique des versions', icon: 'history', run: () => historyUi.openModal(this.path) } : null,
+      !isRemote ? { label: 'Ouvrir en note flottante', icon: 'sticky', run: () => openFloatingNote(this.path).catch(reportError) } : null,
+      !isRemote ? { label: 'Assistant IA', icon: 'sparkles', run: () => assistantUi.open() } : null,
       'separator',
       { label: 'Copier le lien [[…]]', icon: 'link', run: () => navigator.clipboard.writeText(`[[${store.linkText(this.path)}]]`).then(() => toast('Lien copié')) },
       { label: 'Copier le chemin', icon: 'copy', run: () => navigator.clipboard.writeText(this.path).then(() => toast('Chemin copié')) },
-      { label: 'Afficher dans l’Explorateur Windows', icon: 'external', run: () => api('/api/reveal', { method: 'POST', body: { path: this.path } }).catch(reportError) },
+      !isRemote ? { label: 'Afficher dans l’Explorateur Windows', icon: 'external', run: () => api('/api/reveal', { method: 'POST', body: { path: this.path } }).catch(reportError) } : null,
       'separator',
       { label: 'Supprimer la note', icon: 'trash', danger: true, run: () => this.deleteNote() },
     ], event.currentTarget);
@@ -1248,6 +1384,9 @@ export class NoteView {
 
   onHide() { this.clearTitleSelection(); this.images.reset(); }
   destroy() {
+    this.destroyed = true;
+    this.stopPageSelection?.();
+    this.stopPageSelection = null;
     this.titleSelection?.abort();
     this.clearTitleSelection();
     this.typebar?.destroy(); this.images.reset(); closeSuggest(); if (this.dirty) this.flush();

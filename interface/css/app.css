@@ -54,10 +54,10 @@
   --border-strong: #c5c2d3;
   --text-0: #1c1b23;
   --text-1: #3b3947;
-  --text-2: #696678;
-  --text-3: #9a97a8;
+  --text-2: #524f61;
+  --text-3: #6e6b7f;
   --shadow: 0 12px 40px rgba(40, 36, 70, .18), 0 2px 8px rgba(40, 36, 70, .1);
-  --link: color-mix(in srgb, var(--accent) 78%, #000);
+  --link: color-mix(in srgb, var(--accent) 55%, #000);
   --danger: #dc2626;
   --ok: #059669;
   --warn: #b45309;

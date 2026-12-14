@@ -86,6 +86,16 @@ sur leur titre ou sur leur bouton d’ouverture lance le navigateur. Ces fonctio
 sont communes aux moodboards personnels et partagés. Détails et validations :
 [rapport exports et documents](docs/RAPPORT-EXPORTS-DOCUMENTS-2026-11-16.md).
 
+## Téléphone et tablette
+
+L’icône **téléphone** (barre de gauche, au-dessus de zaalis IDE) → **Connecter un appareil**
+affiche un QR code à scanner depuis le même Wi-Fi. L’icône reste verte tant que le partage
+est actif, jusqu’à **Arrêter le partage** ou la fermeture d’Opale ; l’ancien lien ne marche
+alors plus. Hors de chez soi, installer Tailscale sur les deux appareils et choisir
+« Partout (Tailscale) » sous le QR code. La liaison est en http : à utiliser sur un réseau
+de confiance, pas sur un Wi-Fi public. Code : `lib/phone.js`, `web/gateway.js`,
+`interface/js/phone.js`, `interface/js/remote.js`.
+
 ## Synchronisation Google Drive
 
 **Paramètres → Intégrations → Google Drive** garde un coffre identique sur plusieurs

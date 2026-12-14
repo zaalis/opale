@@ -8,6 +8,7 @@ export function within(frame, item) {
   return item.id !== frame.id && item.kind !== 'frame' && item.kind !== 'connector' && x >= frame.x && y >= frame.y && x <= frame.x + frame.w && y <= frame.y + frame.h;
 }
 export function installPrototype(view) {
+  if (view.prototype) return;
   const controller = new PrototypeController(view); view.prototype = controller;
 }
 class PrototypeController {

@@ -6,6 +6,7 @@ import { syncUi } from './sync.js';
 async function switchTo(request) {
   try {
     if (app.workspace && app.workspace.flushAll) await app.workspace.flushAll();
+    app.workspace?.persist?.flush?.();
     await request();
     location.reload();
   } catch (error) { reportError(error); }

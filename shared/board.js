@@ -527,6 +527,77 @@
     return best;
   }
 
+  // Snap a two-point drawing gesture to 15-degree increments. This gives
+  // perfectly straight horizontal, vertical and diagonal marks while still
+  // allowing common construction angles.
+  function snapLinePoint(start, end, stepDegrees = 15) {
+    const dx = end.x - start.x; const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) return { x: start.x, y: start.y };
+    const step = Math.max(1, finite(stepDegrees, 15)) * Math.PI / 180;
+    const angle = Math.atan2(dy, dx);
+    const snapped = Math.round(angle / step) * step;
+    return { x: start.x + Math.cos(snapped) * length, y: start.y + Math.sin(snapped) * length };
+  }
+
+  function distanceToPath(point, path) {
+    if (!path.length) return Infinity;
+    if (path.length === 1) return Math.hypot(point.x - path[0].x, point.y - path[0].y);
+    return distanceToPolyline(point, path);
+  }
+
+  // Cut only the portions of a stroke touched by the eraser path. Sampling
+  // densely in board coordinates retains accurate edges even when the saved
+  // stroke itself contains only two far-apart points. A low hardness leaves
+  // a soft, lower-opacity fringe; 100% produces a crisp cut.
+  function eraseStroke(points, eraserPath, radius, hardness = 1, strokeWidth = 4) {
+    if (!Array.isArray(points) || !points.length || !Array.isArray(eraserPath) || !eraserPath.length) return null;
+    const outer = Math.max(0, finite(radius)) + Math.max(0, finite(strokeWidth, 4)) / 2;
+    const hard = clamp(finite(hardness, 1), 0, 1);
+    const inner = outer * hard;
+    const spacing = clamp(outer / 4, 0.75, 4);
+    const sampled = [points[0].slice()];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]; const b = points[i];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.min(8192, Math.ceil(length / spacing)));
+      for (let j = 1; j <= steps; j++) {
+        const t = j / steps;
+        sampled.push([
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          (a[2] ?? 0.5) + ((b[2] ?? 0.5) - (a[2] ?? 0.5)) * t,
+        ]);
+      }
+    }
+
+    const factorAt = (point) => {
+      const distance = distanceToPath({ x: point[0], y: point[1] }, eraserPath);
+      if (distance <= inner) return 0;
+      if (distance >= outer || outer <= inner) return 1;
+      const t = (distance - inner) / (outer - inner);
+      return t * t * (3 - 2 * t);
+    };
+    const factors = sampled.map(factorAt);
+    if (factors.every((factor) => factor >= 0.999)) return null;
+
+    const pieces = [];
+    let active = [];
+    let total = 0;
+    let count = 0;
+    const finish = () => {
+      if (active.length >= 2) pieces.push({ points: active, opacity: total / count });
+      active = []; total = 0; count = 0;
+    };
+    for (let i = 0; i < sampled.length; i++) {
+      const factor = factors[i];
+      if (factor <= 0.01) { finish(); continue; }
+      active.push(sampled[i]); total += factor; count++;
+    }
+    finish();
+    return pieces;
+  }
+
   // ------------------------------------------------------------- drawing
   // Smooth a hand-drawn line: drop points too close together, then round the
   // corners (Chaikin), keeping the first and last points.
@@ -624,7 +695,7 @@
     VERSION, KINDS, KIND_NAMES, SIDES, PRESETS, STICKY_COLORS,
     newId, clone, color, isChromaticPair, create, normalize, emptyDoc, serialize, parse, fallbackText,
     fileRefs, rewriteFileRefs,
-    center, rotatePoint, bounds, union, intersects, contains, sidePoint, facingSide, endPoint, connectorPath, distanceToPolyline,
+    center, rotatePoint, bounds, union, intersects, contains, sidePoint, facingSide, endPoint, connectorPath, distanceToPolyline, snapLinePoint, eraseStroke,
     smoothPoints, strokeOutline, fitStroke, bulkLines, planMarkdown,
   };
 });

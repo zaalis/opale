@@ -12,7 +12,15 @@ const { execFile, spawn } = require('child_process');
 
 const appdata = require('./lib/appdata.js');
 const { Vault, VaultError, cleanRelative } = require('./lib/vault.js');
-const { search } = require('./lib/search.js');
+const { search, universalSearch } = require('./lib/search.js');
+const { WindowsStore, registerWindowRoutes } = require('./lib/windows.js');
+const { WorkspaceStore, registerWorkspaceRoutes } = require('./lib/workspaces.js');
+const { HistoryStore, registerHistoryRoutes } = require('./lib/history.js');
+const { ClipboardStore, registerClipboardRoutes } = require('./lib/clipboard.js');
+const { QuickAccessStore, registerQuickAccessRoutes } = require('./lib/quick-access.js');
+const { InboxStore, registerInboxRoutes } = require('./lib/inbox.js');
+const { PaletteStore, registerPaletteRoutes } = require('./lib/palettes.js');
+const { registerAssistantRoutes } = require('./lib/assistant.js');
 const mcp = require('./lib/mcp.js');
 const starter = require('./lib/starter.js');
 const { GoogleAccount, DriveClient } = require('./lib/google.js');
@@ -20,6 +28,7 @@ const { SyncService } = require('./lib/sync.js');
 const { CollabService } = require('./lib/collab/service.js');
 const { ProjectDrive, FakeDrive } = require('./lib/collab/drive.js');
 const { MiroAccount, MiroService } = require('./lib/miro.js');
+const { PhoneShare } = require('./lib/phone.js');
 const Meta = require('./shared/meta.js');
 const Board = require('./shared/board.js');
 
@@ -49,14 +58,36 @@ function safeEqual(a, b) {
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
-    const chunks = []; let size = 0;
-    req.on('data', (chunk) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const onData = (chunk) => {
+      if (settled) return;
       size += chunk.length;
-      if (size > limit) { reject(new VaultError('Requête trop volumineuse.', 413, 'too-large')); req.destroy(); return; }
+      if (size > limit) {
+        settled = true;
+        req.removeListener('data', onData);
+        req.removeListener('end', onEnd);
+        req.removeListener('error', onError);
+        req.pause?.();
+        reject(new VaultError('Requête trop volumineuse.', 413, 'too-large'));
+        return;
+      }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
@@ -73,7 +104,7 @@ function createOpale(options = {}) {
   const uiToken = crypto.randomBytes(24).toString('hex');
   const clients = new Set();
   const agent = { client: '', connectedAt: 0, lastSeen: 0, calls: 0, lastTool: '' };
-  const state = { vault: null, port: 0, activeNote: '', pendingOpen: '', hadClient: false, exitTimer: null };
+  const state = { vault: null, vaultSessionId: '', port: 0, activeNote: '', pendingOpen: '', hadClient: false, exitTimer: null };
   const google = options.google || new GoogleAccount();
   const miro = options.miro || new MiroAccount();
   const figma = options.figma || new (require('./lib/figma-account').FigmaAccount)();
@@ -83,6 +114,12 @@ function createOpale(options = {}) {
   const collab = options.collab || createCollab(google);
   const updater = options.updater || new (require('./lib/updater').Updater)();
   const design = options.design || new (require('./lib/design/service').DesignService)();
+  const windowsStore = options.windowsStore || new WindowsStore();
+  const history = options.history || new HistoryStore();
+  const clipboard = options.clipboard || new ClipboardStore({ home: options.home });
+  const quickAccess = options.quickAccess || new QuickAccessStore({ home: options.home });
+  const inbox = options.inbox || new InboxStore();
+  const palettes = options.palettes || new PaletteStore();
 
   // ---------------------------------------------------------------- events
   function broadcast(type, payload) {
@@ -91,6 +128,7 @@ function createOpale(options = {}) {
   }
   const agentPayload = () => ({ ...agent, active: agent.lastSeen > 0 && Date.now() - agent.lastSeen < 10 * 60 * 1000 });
   sync.on('status', (status) => broadcast('sync', status));
+  const phone = new PhoneShare({ get port() { return state.port; }, uiToken }, (summary) => broadcast('phone', summary), options.phone);
   collab.on('event', (event) => broadcast('collab', event));
 
   // ----------------------------------------------------------------- vault
@@ -104,7 +142,24 @@ function createOpale(options = {}) {
   function openVault(root) {
     const next = new Vault(root);
     if (state.vault) state.vault.close();
-    state.vault = next; state.activeNote = '';
+    state.vault = next; state.vaultSessionId = crypto.randomBytes(16).toString('hex'); state.activeNote = '';
+    history.maxVersions = Math.max(5, Math.min(200, Number(next.settings?.historyMaxVersions) || 60));
+    next.setHooks({
+      onBeforeWrite(rel, prevContent, nextContent, writeOpts = {}) {
+        if (prevContent === null) return;
+        const normPrev = String(prevContent).replace(/\r\n?/g, '\n');
+        const normNext = String(nextContent == null ? '' : nextContent).replace(/\r\n?/g, '\n');
+        if (normPrev === normNext) return;
+        history.capture(next, rel, normPrev, { reason: writeOpts.reason || 'edit' });
+      },
+      onBeforeRemove(rel, prevContent) {
+        if (prevContent === null || prevContent === undefined) return;
+        history.capture(next, rel, prevContent, { reason: 'delete', force: true });
+      },
+      onAfterRename(from, to) {
+        history.onRename(next, from, to);
+      },
+    });
     next.on('change', (change) => broadcast('fs', change));
     if (options.watch !== false) next.watch();
     sync.attach(next);
@@ -117,7 +172,7 @@ function createOpale(options = {}) {
   function closeVault() {
     sync.detach();
     if (state.vault) state.vault.close();
-    state.vault = null; state.activeNote = '';
+    state.vault = null; state.vaultSessionId = ''; state.activeNote = '';
     config.lastVault = ''; appdata.saveConfig(config);
     publishInstance();
     broadcast('vault', null);
@@ -130,12 +185,30 @@ function createOpale(options = {}) {
   function statePayload() {
     const vault = state.vault;
     const pendingOpen = state.pendingOpen; state.pendingOpen = '';
+    let workspaces = null;
+    let inboxCount = 0;
+    if (vault) {
+      try {
+        const wsRaw = vault._readConfig('workspaces.json', null);
+        if (wsRaw && Array.isArray(wsRaw.items)) {
+          workspaces = { activeId: wsRaw.activeId || wsRaw.items[0]?.id || 'default', count: wsRaw.items.length };
+        } else {
+          workspaces = { activeId: 'default', count: 1 };
+        }
+      } catch {}
+      try {
+        inboxCount = inbox._load(vault).filter((item) => (item.status || 'pending') === 'pending').length;
+      } catch {}
+    }
     return {
       version: VERSION,
       vault: vault ? { name: vault.name, path: vault.root } : null,
+      vaultSessionId: vault ? state.vaultSessionId : null,
       vaults: config.vaults.map((item) => ({ ...item, exists: fs.existsSync(item.path) })),
       settings: vault ? vault.settings : null,
       workspace: vault ? vault.workspace() : null,
+      workspaces,
+      inboxCount,
       bookmarks: vault ? vault.bookmarks() : [],
       snippets: vault ? vault.snippets() : '',
       agent: agentPayload(),
@@ -169,7 +242,8 @@ function createOpale(options = {}) {
     if (res.headersSent) { try { res.end(); } catch {} return; }
     const known = error instanceof VaultError;
     const status = known ? error.status : error && error.code === 'ENOENT' ? 404 : 500;
-    send(res, status, { error: known || status === 404 ? (error.message || 'Introuvable.') : `Erreur interne : ${error && error.message ? error.message : error}`, code: known ? error.code : 'internal', ...(known && error.current ? { current: error.current } : {}) });
+    const headers = status === 413 ? { Connection: 'close' } : {};
+    send(res, status, { error: known || status === 404 ? (error.message || 'Introuvable.') : `Erreur interne : ${error && error.message ? error.message : error}`, code: known ? error.code : 'internal', ...(known && error.current ? { current: error.current } : {}) }, headers);
   }
 
   // ---------------------------------------------------------------- static
@@ -276,6 +350,11 @@ function createOpale(options = {}) {
     'GET /api/note': (ctx) => needVault().read(ctx.query.get('path') || ''),
     'PUT /api/note': async (ctx) => {
       const body = await ctx.json();
+      // Pagehide saves may arrive after another window has switched the active vault.
+      // Fence cookie-authenticated UI writes to the vault session that loaded them.
+      if (!ctx.bearer && (!state.vaultSessionId || body.vaultSessionId !== state.vaultSessionId)) {
+        throw new VaultError('Le coffre a changé. Cette sauvegarde appartient à une autre session.', 409, 'vault-changed');
+      }
       const entry = needVault().write(String(body.path || ''), body.content, { baseMtime: body.baseMtime, createOnly: body.createOnly === true });
       return { path: entry.path, mtime: entry.mtime, size: entry.size };
     },
@@ -427,6 +506,15 @@ function createOpale(options = {}) {
     },
 
     'GET /api/search': (ctx) => search(needVault(), ctx.query.get('q') || '', { limit: Number(ctx.query.get('limit')) || 100 }),
+    'GET /api/search/universal': (ctx) => universalSearch(
+      { vault: needVault(), collab, miroService, google, figma, quickAccess, clipboard, inbox },
+      ctx.query.get('q') || '',
+      {
+        scope: ctx.query.get('scope') || 'all',
+        live: ctx.query.get('live') === '1' || ctx.query.get('live') === 'true',
+        limit: Number(ctx.query.get('limit')) || 50,
+      },
+    ),
     'GET /api/backlinks': (ctx) => needVault().backlinks(ctx.query.get('path') || '', { unlinked: ctx.query.get('unlinked') === '1' }),
     'GET /api/templates': () => ({ templates: needVault().templates() }),
     'POST /api/daily': async (ctx) => {
@@ -439,7 +527,11 @@ function createOpale(options = {}) {
       return { content: vault.applyTemplate(vault.read(String(body.path || '')).content, String(body.title || '')) };
     },
 
-    'PUT /api/settings': async (ctx) => ({ settings: needVault().saveSettings(await ctx.json()) }),
+    'PUT /api/settings': async (ctx) => {
+      const settings = needVault().saveSettings(await ctx.json());
+      history.maxVersions = Math.max(5, Math.min(200, Number(settings.historyMaxVersions) || 60));
+      return { settings };
+    },
     'PUT /api/workspace': async (ctx) => { needVault().saveWorkspace(await ctx.json()); return { ok: true }; },
     'PUT /api/bookmarks': async (ctx) => { const vault = needVault(); vault.saveBookmarks((await ctx.json()).bookmarks); return { bookmarks: vault.bookmarks() }; },
     'POST /api/active': async (ctx) => { state.activeNote = String((await ctx.json()).path || ''); return { ok: true }; },
@@ -460,6 +552,15 @@ function createOpale(options = {}) {
       broadcast('agent', agentPayload());
       return { endpoint: `http://127.0.0.1:${state.port}/mcp`, token: config.token, agent: agentPayload() };
     },
+    // ------------------------------------------- phones and tablets (QR code)
+    // Not relayed to those devices: only this computer starts or stops sharing.
+    'GET /api/phone': () => phone.status(),
+    'POST /api/phone/start': async () => {
+      needVault();
+      try { return await phone.start(); }
+      catch (error) { throw new VaultError(error.code === 'no-network' ? error.message : `Impossible d’ouvrir le partage : ${error.message}`, 503, 'phone'); }
+    },
+    'POST /api/phone/stop': () => phone.stop(),
     // ------------------------------------------------ Miro moodboard import
     'GET /api/miro': miroInfo,
     'PUT /api/miro/client': async (ctx) => {
@@ -582,6 +683,15 @@ function createOpale(options = {}) {
   };
 
   async function project(ctx) { return collab.runtime(String((await ctx.json()).project || '')); }
+
+  registerWindowRoutes(routes, { needVault, broadcast, store: windowsStore });
+  registerWorkspaceRoutes(routes, { needVault, broadcast, WorkspaceStore });
+  registerHistoryRoutes(routes, { needVault, history });
+  registerClipboardRoutes(routes, { broadcast, store: clipboard });
+  registerQuickAccessRoutes(routes, { needVault, quickAccess });
+  registerInboxRoutes(routes, { needVault, broadcast, inbox });
+  registerPaletteRoutes(routes, { needVault, palettes });
+  registerAssistantRoutes(routes, { design, needVault, broadcast });
 
   function serveEvents(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -726,6 +836,7 @@ function createOpale(options = {}) {
     close() {
       return new Promise((resolve) => {
         clearTimeout(state.exitTimer);
+        phone.stop();
         for (const res of clients) { try { res.end(); } catch {} }
         clients.clear();
         sync.detach();
