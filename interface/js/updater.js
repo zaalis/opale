@@ -65,14 +65,21 @@ export function installUpdater(ribbon) {
                 : "Vérifier les mises à jour Opale";
       button.setAttribute("aria-label", button.title);
     } catch {}
+    schedule();
+  };
+  // Follow a download closely; otherwise a slow look is enough, and none at
+  // all where Opale cannot update itself.
+  const schedule = () => {
+    clearTimeout(timer);
+    if (stopped || state.supported === false) return;
+    timer = setTimeout(poll, ["checking", "downloading"].includes(state.phase) ? 800 : 10000);
   };
   poll();
-  timer = setInterval(poll, 800);
   window.addEventListener(
     "pagehide",
     () => {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     },
     { once: true },
   );

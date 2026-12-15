@@ -232,9 +232,10 @@ export class Input {
     const begin = (duplicate) => {
       let moving = view.selected.filter((el) => !el.locked && !view.layer(el.layer).locked);
       if (duplicate) moving = this.duplicate(moving, 0, false);
-      // A frame carries what lies inside it.
+      // On a moodboard a frame moves alone: laid over images or text, it never
+      // picks them up. Only a mockup screen (Design) takes its content with it.
       const ids = new Set(moving.map((el) => el.id));
-      for (const frame of moving.filter((el) => el.kind === 'frame')) {
+      for (const frame of view.prototype ? moving.filter((el) => el.kind === 'frame') : []) {
         const box = Board.bounds(frame);
         for (const el of view.doc.elements) {
           if (ids.has(el.id) || el.locked || view.layer(el.layer).locked || el.kind === 'connector') continue;
@@ -247,7 +248,10 @@ export class Input {
       items = moving.map((el) => { view.history.capture(el); return { el, x: el.x, y: el.y, from: el.from && { ...el.from }, to: el.to && { ...el.to } }; });
       const box = Board.union(moving.filter((el) => el.kind !== 'connector').map((el) => Board.bounds(el, view.lookup)));
       this.moveBox = box;
-      this.snapTargets = view.doc.elements.filter((el) => !ids.has(el.id) && el.kind !== 'connector' && el.kind !== 'stroke' && !view.layer(el.layer).visible === false).map((el) => Board.bounds(el, view.lookup));
+      // A frame dragged over content lines up with other frames only, so it does
+      // not catch on every image and line of text underneath.
+      const onlyFrames = !view.prototype && moving.length > 0 && moving.every((el) => el.kind === 'frame');
+      this.snapTargets = view.doc.elements.filter((el) => !ids.has(el.id) && el.kind !== 'connector' && el.kind !== 'stroke' && view.layer(el.layer).visible !== false && (!onlyFrames || el.kind === 'frame' || el.kind === 'grid')).map((el) => Board.bounds(el, view.lookup));
       view.stage.classList.add('is-moving');
     };
     this.track(event, (e) => {

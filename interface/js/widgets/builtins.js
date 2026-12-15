@@ -3,6 +3,7 @@ import { api, app, bus, debounce, h, icon, iconButton, Meta, noteTitle, reportEr
 import { store } from '../store.js';
 import { registerWidget, uiIcon } from './registry.js';
 import { isRemote } from '../remote.js';
+import { colorPickerUi } from '../color-picker.js';
 
 function relativeTime(ms) {
   if (!ms) return '';
@@ -782,24 +783,8 @@ registerWidget({
       type: 'button',
       onClick: async () => {
         try {
-          if (app.colorPicker?.pickFromScreen) {
-            await app.colorPicker.pickFromScreen();
-            load();
-            return;
-          }
-          if (app.nativeBridge?.capabilities?.screenPicker) {
-            const res = await app.nativeBridge.pickScreenColor();
-            if (res?.ok && res.hex) {
-              await recordColor(res.hex);
-              return;
-            }
-          }
-          if (window.EyeDropper) {
-            const picked = await new window.EyeDropper().open();
-            if (picked?.sRGBHex) await recordColor(picked.sRGBHex);
-          } else {
-            toast('Pipette écran indisponible dans ce navigateur.');
-          }
+          await colorPickerUi.pickFromScreen(pickBtn);
+          load();
         } catch (err) {
           if (err?.name !== 'AbortError') reportError(err);
         }
@@ -811,13 +796,6 @@ registerWidget({
       swatches,
       palettesList);
     container.append(root);
-
-    async function recordColor(hex) {
-      try { await navigator.clipboard.writeText(hex); } catch {}
-      try { await api('/api/palettes/history', { method: 'POST', body: { hex } }); bus.emit('palettes'); } catch {}
-      toast(`Couleur ${hex} copiée`);
-      load();
-    }
 
     function swatchButton(hex) {
       return h('button.w-swatch', {

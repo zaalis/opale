@@ -25,6 +25,12 @@
   border-color: color-mix(in srgb, var(--accent) 54%, var(--border-strong));
 }
 
+.pureref-shell.is-native {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .pureref-stage-host {
   position: relative;
   flex: 1;

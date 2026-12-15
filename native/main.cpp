@@ -90,7 +90,14 @@ struct OpaleWindow {
     double unlockH = 0.0;
     bool unlockRegionValid = false;
     bool clickThroughInteractive = false;
+    COLORREF frameColor = RGB(0xfb, 0xbf, 0x24);  // accent of the reference window frame
 };
+
+// Reference window frame, in DIPs: a tall top band that only moves the window,
+// and thin sides / bottom that only resize it.
+static const int PUREREF_TOP_BAND = 28;
+static const int PUREREF_EDGE = 5;
+static const int PUREREF_CORNER = 18;
 
 static ComPtr<ICoreWebView2Environment> g_env;
 static std::unordered_map<std::wstring, std::unique_ptr<OpaleWindow>> g_windows;
@@ -638,6 +645,15 @@ static void ReplyOk(ICoreWebView2* view, const std::string& reqId, const std::st
     PostJsonToWebView(view, json);
 }
 
+static bool ParseHexColor(const std::string& text, COLORREF& out) {
+    if (text.size() != 7 || text[0] != '#') return false;
+    for (size_t i = 1; i < text.size(); ++i)
+        if (!isxdigit(static_cast<unsigned char>(text[i]))) return false;
+    const unsigned long value = strtoul(text.c_str() + 1, nullptr, 16);
+    out = RGB((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF);
+    return true;
+}
+
 static void ReplyError(ICoreWebView2* view, const std::string& reqId, const std::string& errorMsg) {
     std::string json = "{\"reqId\":" + reqId + ",\"ok\":false,\"error\":" + JsonEscapeUtf8(errorMsg) + "}";
     PostJsonToWebView(view, json);
@@ -1091,16 +1107,26 @@ static void ValidateMonitorRect(int& x, int& y, int& w, int& h, bool hasPos) {
 
 static int FramelessResizeInset(HWND hwnd, const OpaleWindow* win) {
     if (!win || !win->frameless || !hwnd || IsZoomed(hwnd)) return 0;
-    const int dipInset = win->kind == L"pureref" ? 16 : 5;
+    const int dipInset = win->kind == L"pureref" ? PUREREF_EDGE : 5;
     return std::max(4, MulDiv(dipInset, GetDpiForWindow(hwnd), 96));
+}
+
+static int FramelessTopInset(HWND hwnd, const OpaleWindow* win) {
+    const int inset = FramelessResizeInset(hwnd, win);
+    if (inset <= 0 || win->kind != L"pureref") return inset;
+    return std::max(inset, MulDiv(PUREREF_TOP_BAND, GetDpiForWindow(hwnd), 96));
 }
 
 static RECT WebViewBoundsForWindow(HWND hwnd, const OpaleWindow* win) {
     RECT rc{};
     GetClientRect(hwnd, &rc);
-    int inset = FramelessResizeInset(hwnd, win);
-    if (inset > 0 && (rc.right - rc.left) > inset * 4 && (rc.bottom - rc.top) > inset * 4) {
-        InflateRect(&rc, -inset, -inset);
+    const int inset = FramelessResizeInset(hwnd, win);
+    const int top = FramelessTopInset(hwnd, win);
+    if (inset > 0 && (rc.right - rc.left) > inset * 4 && (rc.bottom - rc.top) > (top + inset) * 2) {
+        rc.left += inset;
+        rc.right -= inset;
+        rc.bottom -= inset;
+        rc.top += top;
     }
     return rc;
 }
@@ -1131,10 +1157,11 @@ static bool IsPointInReferenceDragFrame(const OpaleWindow* win, POINT screenPoin
     POINT bottomRight{ client.right, client.bottom };
     if (!ClientToScreen(win->hwnd, &topLeft) || !ClientToScreen(win->hwnd, &bottomRight)) return false;
     if (screenPoint.x < topLeft.x || screenPoint.x >= bottomRight.x || screenPoint.y < topLeft.y || screenPoint.y >= bottomRight.y) return false;
-    const int band = std::max(8, MulDiv(16, GetDpiForWindow(win->hwnd), 96));
+    const int edge = FramelessResizeInset(win->hwnd, win);
+    const int top = FramelessTopInset(win->hwnd, win);
     const int x = screenPoint.x - topLeft.x;
     const int y = screenPoint.y - topLeft.y;
-    return x < band || y < band || x >= (bottomRight.x - topLeft.x) - band || y >= (bottomRight.y - topLeft.y) - band;
+    return x < edge || y < top || x >= (bottomRight.x - topLeft.x) - edge || y >= (bottomRight.y - topLeft.y) - edge;
 }
 
 static void SetClickThroughPointerState(OpaleWindow* win, bool interactive) {
@@ -1203,6 +1230,11 @@ static void ApplyWindowAttributes(OpaleWindow* win) {
         double op = std::clamp(win->opacity, 0.05, 1.0);
         BYTE alpha = static_cast<BYTE>(std::lround(op * 255.0));
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+
+        if (win->kind == L"pureref") {
+            const COLORREF border = win->frameColor;
+            DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
+        }
 
         MARGINS margins = win->transparentBg ? MARGINS{ -1, -1, -1, -1 } : MARGINS{ 0, 0, 0, 0 };
         DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -1275,8 +1307,18 @@ struct ColorPickerState {
     ComPtr<ICoreWebView2> requester;
     std::string reqId;
     bool active = false;
+    RECT cancel{};          // « Annuler » button, in overlay coordinates
+    bool hasCancel = false;
 };
 static ColorPickerState g_picker;
+
+static bool IsOverPickerCancel() {
+    if (!g_picker.hasCancel) return false;
+    POINT pt;
+    GetCursorPos(&pt);
+    POINT local{ pt.x - g_picker.vx, pt.y - g_picker.vy };
+    return PtInRect(&g_picker.cancel, local) != FALSE;
+}
 
 static void CleanupColorPicker() {
     g_picker.active = false;
@@ -1311,7 +1353,7 @@ static bool SamplePickerPixel(int screenX, int screenY, uint8_t& r, uint8_t& g, 
 static LRESULT CALLBACK ColorPickerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SETCURSOR:
-        SetCursor(LoadCursor(nullptr, IDC_CROSS));
+        SetCursor(LoadCursor(nullptr, IsOverPickerCancel() ? IDC_HAND : IDC_CROSS));
         return TRUE;
     case WM_MOUSEMOVE: {
         GetCursorPos(&g_picker.cursor);
@@ -1319,6 +1361,10 @@ static LRESULT CALLBACK ColorPickerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_LBUTTONDOWN: {
+        if (IsOverPickerCancel()) {
+            SendMessageW(hwnd, WM_RBUTTONDOWN, 0, 0);
+            return 0;
+        }
         POINT pt;
         GetCursorPos(&pt);
         uint8_t r = 0, g = 0, b = 0;
@@ -1416,6 +1462,39 @@ static LRESULT CALLBACK ColorPickerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
         lx = std::max(4, lx);
         ly = std::max(4, ly);
 
+        // The « Annuler » button is drawn by the overlay itself, over the one
+        // that started the capture: it is the only spot where a click quits.
+        const bool overCancel = IsOverPickerCancel();
+        if (g_picker.hasCancel) {
+            HBRUSH red = CreateSolidBrush(overCancel ? RGB(0xb9, 0x1c, 0x1c) : RGB(0xdc, 0x26, 0x26));
+            HPEN redPen = CreatePen(PS_SOLID, 1, RGB(0xfc, 0xa5, 0xa5));
+            HGDIOBJ prevBrush = SelectObject(backDc, red);
+            HGDIOBJ prevPen = SelectObject(backDc, redPen);
+            const int radius = MulDiv(12, dpi, 96);
+            RoundRect(backDc, g_picker.cancel.left, g_picker.cancel.top, g_picker.cancel.right, g_picker.cancel.bottom, radius, radius);
+            HFONT buttonFont = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            HGDIOBJ prevFont = SelectObject(backDc, buttonFont);
+            SetBkMode(backDc, TRANSPARENT);
+            SetTextColor(backDc, RGB(255, 255, 255));
+            RECT caption = g_picker.cancel;
+            DrawTextW(backDc, L"\u2715  Annuler", -1, &caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(backDc, prevFont);
+            SelectObject(backDc, prevPen);
+            SelectObject(backDc, prevBrush);
+            DeleteObject(buttonFont);
+            DeleteObject(redPen);
+            DeleteObject(red);
+        }
+        if (overCancel) {
+            BitBlt(hdc, 0, 0, cw, ch, backDc, 0, 0, SRCCOPY);
+            SelectObject(backDc, oldBack);
+            DeleteObject(backBmp);
+            DeleteDC(backDc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+
         // Background shadow/frame for loupe
         RECT box = { lx - 2, ly - 2, lx + loupeSize + 2, ly + loupeSize + labelH + 2 };
         HBRUSH bgBrush = CreateSolidBrush(RGB(22, 21, 28));
@@ -1478,7 +1557,7 @@ static LRESULT CALLBACK ColorPickerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     return DefWindowProcW(hwnd, msg, w, l);
 }
 
-static void StartScreenColorPicker(ICoreWebView2* caller, const std::string& reqId) {
+static void StartScreenColorPicker(ICoreWebView2* caller, const std::string& reqId, const JsonValue& req) {
     if (g_picker.active) {
         ComPtr<ICoreWebView2> prevView = g_picker.requester;
         std::string prevId = g_picker.reqId;
@@ -1550,6 +1629,27 @@ static void StartScreenColorPicker(ICoreWebView2* caller, const std::string& req
     g_picker.requester = caller;
     g_picker.reqId = reqId;
     g_picker.active = true;
+    g_picker.hasCancel = false;
+    const JsonValue* rect = ReqParam(req, "cancelRect");
+    OpaleWindow* source = FindWindowByWebView(caller);
+    if (rect && rect->type == JsonValue::Object && source && source->controller && source->hwnd) {
+        auto fraction = [&](const char* key) {
+            const JsonValue* v = rect->get(key);
+            return std::clamp(v ? v->asDouble() : 0.0, 0.0, 1.0);
+        };
+        RECT view{};
+        POINT origin{};
+        if (SUCCEEDED(source->controller->get_Bounds(&view))) {
+            origin = { view.left, view.top };
+            ClientToScreen(source->hwnd, &origin);
+            const double width = view.right - view.left, height = view.bottom - view.top;
+            g_picker.cancel.left = origin.x - vx + static_cast<LONG>(std::floor(fraction("x") * width));
+            g_picker.cancel.top = origin.y - vy + static_cast<LONG>(std::floor(fraction("y") * height));
+            g_picker.cancel.right = g_picker.cancel.left + static_cast<LONG>(std::ceil(fraction("width") * width));
+            g_picker.cancel.bottom = g_picker.cancel.top + static_cast<LONG>(std::ceil(fraction("height") * height));
+            g_picker.hasCancel = !IsRectEmpty(&g_picker.cancel);
+        }
+    }
     GetCursorPos(&g_picker.cursor);
 
     ShowWindow(overlay, SW_SHOW);
@@ -1988,6 +2088,7 @@ static void HandleWindowOpen(ICoreWebView2* caller, const std::string& reqId, co
     win->transparentBg = ReqParam(req, "transparentBg") ? ReqParam(req, "transparentBg")->asBool(false) : false;
     win->skipTaskbar = ReqParam(req, "skipTaskbar") ? ReqParam(req, "skipTaskbar")->asBool(false) : false;
     win->opacity = ReqParam(req, "opacity") ? std::clamp(ReqParam(req, "opacity")->asDouble(1.0), 0.05, 1.0) : 1.0;
+    if (const JsonValue* v = ReqParam(req, "frameColor")) ParseHexColor(v->asString(), win->frameColor);
 
     bool hasPos = ReqParam(req, "x") != nullptr && ReqParam(req, "y") != nullptr;
     int x = ReqParam(req, "x") ? ReqParam(req, "x")->asInt(100) : 100;
@@ -2110,6 +2211,7 @@ static void HandleWindowUpdate(ICoreWebView2* caller, const std::string& reqId, 
     if (const JsonValue* v = ReqParam(req, "transparentBg")) { if (!win->isMain) { win->transparentBg = v->asBool(win->transparentBg); styleChanged = true; } }
     if (const JsonValue* v = ReqParam(req, "skipTaskbar")) { if (!win->isMain) { win->skipTaskbar = v->asBool(win->skipTaskbar); styleChanged = true; } }
     if (const JsonValue* v = ReqParam(req, "opacity")) { win->opacity = std::clamp(v->asDouble(win->opacity), 0.05, 1.0); styleChanged = true; }
+    if (const JsonValue* v = ReqParam(req, "frameColor")) { if (ParseHexColor(v->asString(), win->frameColor)) styleChanged = true; }
 
     bool moveOrSize = ReqParam(req, "x") || ReqParam(req, "y") || ReqParam(req, "w") || ReqParam(req, "h");
     if (moveOrSize) {
@@ -2223,7 +2325,7 @@ static void HandleJsonMessage(HWND hwnd, ICoreWebView2* sender, const std::strin
         return;
     }
     if (type == "color:pick") {
-        StartScreenColorPicker(sender, reqId);
+        StartScreenColorPicker(sender, reqId, req);
         return;
     }
     if (type == "color:cancel") {
@@ -2303,6 +2405,44 @@ static void HandleJsonMessage(HWND hwnd, ICoreWebView2* sender, const std::strin
 // =====================================================================
 //  Window Procedures (Main & Secondary)
 // =====================================================================
+// GDI leaves the alpha channel at 0, which DWM glass (transparent mode) would
+// show as see-through: copy an opaque pixel instead so the frame stays solid.
+static void FillOpaque(HDC hdc, const RECT& rc, COLORREF color) {
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = 1;
+    bmi.bmiHeader.biHeight = 1;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    const uint32_t pixel = 0xFF000000u | (GetRValue(color) << 16) | (GetGValue(color) << 8) | GetBValue(color);
+    StretchDIBits(hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+        0, 0, 1, 1, &pixel, &bmi, DIB_RGB_COLORS, SRCCOPY);
+}
+
+static void PaintReferenceFrame(HWND hwnd, HDC hdc, const OpaleWindow* win) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int edge = FramelessResizeInset(hwnd, win);
+    const int top = FramelessTopInset(hwnd, win);
+    const COLORREF color = win->frameColor;
+    FillOpaque(hdc, RECT{ rc.left, rc.top, rc.right, rc.top + top }, color);
+    FillOpaque(hdc, RECT{ rc.left, rc.top + top, rc.left + edge, rc.bottom }, color);
+    FillOpaque(hdc, RECT{ rc.right - edge, rc.top + top, rc.right, rc.bottom }, color);
+    FillOpaque(hdc, RECT{ rc.left + edge, rc.bottom - edge, rc.right - edge, rc.bottom }, color);
+    // Grip in the middle of the top band, a darker shade of the frame.
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int gripW = MulDiv(46, dpi, 96), gripH = std::max(2, MulDiv(3, dpi, 96)), gap = std::max(2, MulDiv(4, dpi, 96));
+    const COLORREF shade = RGB(GetRValue(color) * 45 / 100, GetGValue(color) * 45 / 100, GetBValue(color) * 45 / 100);
+    const int left = (rc.right - rc.left - gripW) / 2;
+    const int first = rc.top + (top - (gripH * 2 + gap)) / 2;
+    for (int line = 0; line < 2; ++line) {
+        const int y = first + line * (gripH + gap);
+        FillOpaque(hdc, RECT{ left, y, left + gripW, y + gripH }, shade);
+    }
+}
+
 static LRESULT CALLBACK SubWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
@@ -2331,7 +2471,21 @@ static LRESULT CALLBACK SubWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             RECT rc;
             GetWindowRect(hwnd, &rc);
             const int resizeBorder = std::max(6, MulDiv(7, GetDpiForWindow(hwnd), 96));
-            const int dragBorder = win->kind == L"pureref" ? std::max(8, MulDiv(16, GetDpiForWindow(hwnd), 96)) : resizeBorder;
+            if (win->kind == L"pureref") {
+                // The top band only moves; sizing is left to the sides and bottom.
+                if (pt.y < rc.top + FramelessTopInset(hwnd, win)) return HTCAPTION;
+                const int corner = MulDiv(PUREREF_CORNER, GetDpiForWindow(hwnd), 96);
+                const bool left = pt.x < rc.left + resizeBorder;
+                const bool right = pt.x >= rc.right - resizeBorder;
+                const bool bottom = pt.y >= rc.bottom - resizeBorder;
+                const bool lowCorner = pt.y >= rc.bottom - corner;
+                if ((bottom && pt.x < rc.left + corner) || (left && lowCorner)) return HTBOTTOMLEFT;
+                if ((bottom && pt.x >= rc.right - corner) || (right && lowCorner)) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (bottom) return HTBOTTOM;
+                return HTCLIENT;
+            }
             bool nearLeft   = pt.x >= rc.left && pt.x < rc.left + resizeBorder;
             bool nearRight  = pt.x <= rc.right && pt.x > rc.right - resizeBorder;
             bool nearTop    = pt.y >= rc.top && pt.y < rc.top + resizeBorder;
@@ -2344,15 +2498,18 @@ static LRESULT CALLBACK SubWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             if (nearRight) return HTRIGHT;
             if (nearTop) return HTTOP;
             if (nearBottom) return HTBOTTOM;
-            if (win->kind == L"pureref") {
-                const bool onDragFrame = pt.x >= rc.left && pt.x < rc.left + dragBorder ||
-                    pt.x <= rc.right && pt.x > rc.right - dragBorder ||
-                    pt.y >= rc.top && pt.y < rc.top + dragBorder ||
-                    pt.y <= rc.bottom && pt.y > rc.bottom - dragBorder;
-                if (onDragFrame) return HTCAPTION;
-            }
             return HTCLIENT;
         }
+        break;
+    case WM_SETCURSOR:
+        if (win && win->kind == L"pureref" && LOWORD(l) == HTCAPTION) {
+            SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+            return TRUE;
+        }
+        break;
+    case WM_NCLBUTTONDBLCLK:
+        // The band is a handle, not a title bar: never maximise on double-click.
+        if (win && win->kind == L"pureref") return 0;
         break;
     case WM_ERASEBKGND:
         if (win && win->frameless) {
@@ -2361,6 +2518,12 @@ static LRESULT CALLBACK SubWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             GetClientRect(hwnd, &rc);
             if (win->transparentBg) {
                 FillRect(hdc, &rc, reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+                if (win->kind == L"pureref") PaintReferenceFrame(hwnd, hdc, win);
+            } else if (win->kind == L"pureref") {
+                HBRUSH bg = CreateSolidBrush(RGB(0x1e, 0x1d, 0x25));
+                FillRect(hdc, &rc, bg);
+                DeleteObject(bg);
+                PaintReferenceFrame(hwnd, hdc, win);
             } else {
                 HBRUSH bg = CreateSolidBrush(RGB(0x1e, 0x1d, 0x25));
                 FillRect(hdc, &rc, bg);
@@ -2379,6 +2542,7 @@ static LRESULT CALLBACK SubWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (win && win->controller) {
             win->controller->put_Bounds(WebViewBoundsForWindow(hwnd, win));
         }
+        if (win && win->frameless) InvalidateRect(hwnd, nullptr, TRUE);
         return 0;
     case WM_MOVE:
         if (win && win->controller) win->controller->NotifyParentWindowPositionChanged();

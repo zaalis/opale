@@ -328,6 +328,8 @@ button.status-item:hover { background: var(--bg-3); color: var(--text-0); }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, #fff); }
 .btn.danger { background: color-mix(in srgb, var(--danger) 16%, var(--bg-3)); border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
 .btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 26%, var(--bg-3)); }
+.btn.is-cancel, .btn.primary.is-cancel { background: #dc2626; border-color: #dc2626; color: #fff; justify-content: center; }
+.btn.is-cancel:hover:not(:disabled), .btn.primary.is-cancel:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
 .btn.small { height: 26px; padding: 0 10px; font-size: 12.5px; }
 .btn.wide { width: 100%; margin-top: 10px; }
 .text-input, .select { height: 32px; width: 100%; padding: 0 10px; border-radius: var(--radius); background: var(--bg-2); border: 1px solid var(--border-strong); color: var(--text-0); user-select: text; min-width: 0; }
@@ -384,6 +386,7 @@ button.status-item:hover { background: var(--bg-3); color: var(--text-0); }
 .menu-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu-hint { color: var(--text-3); font-size: 11.5px; }
 .menu-separator { height: 1px; margin: 5px 4px; background: var(--border); }
+.menu-heading { padding: 7px 10px 3px 8px; color: var(--text-3); font-size: 11px; font-weight: 600; }
 
 .suggest { animation: pop-in 150ms var(--ease-out); transform-origin: top left; position: fixed; z-index: 70; width: 330px; max-height: 300px; overflow-y: auto; padding: 5px; background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); }
 .suggest-item { display: flex; align-items: baseline; gap: 10px; padding: 5px 10px; border-radius: 5px; cursor: pointer; }

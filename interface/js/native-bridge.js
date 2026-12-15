@@ -249,14 +249,14 @@ class NativeBridge {
     return res;
   }
 
-  async pickScreenColor({ signal } = {}) {
+  async pickScreenColor({ signal, cancelRect = null } = {}) {
     await this.init();
     if (this._isNative && this._capabilities.screenPicker) {
       if (signal?.aborted) return { ok: false, cancelled: true };
       const onAbort = () => this.cancelScreenColorPick().catch(() => {});
       signal?.addEventListener('abort', onAbort, { once: true });
       try {
-        const res = await this.request('color:pick', {}, 0);
+        const res = await this.request('color:pick', cancelRect ? { cancelRect } : {}, 0);
         if (res.ok && res.hex) return res;
         if (res.cancelled) return { ok: false, cancelled: true };
         throw new Error(res.error || 'Capture de couleur annulée.');

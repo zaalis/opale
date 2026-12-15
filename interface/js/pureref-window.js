@@ -20,6 +20,11 @@ function readParam(params, key, fallback = '') {
   return params[key] !== undefined ? params[key] : fallback;
 }
 
+function frameColor() {
+  const accent = app.settings?.accent;
+  return /^#[0-9a-f]{6}$/i.test(accent || '') ? accent : '#fbbf24';
+}
+
 function applyThemeFromSettings(settings) {
   if (!settings || typeof document === 'undefined') return;
   if (settings.theme) document.documentElement.dataset.theme = settings.theme === 'light' ? 'light' : 'dark';
@@ -84,6 +89,7 @@ export async function openPureRefWindow(path, opts = {}) {
     topmost: opts.topmost !== false,
     transparentBg: !!opts.transparentBg,
     opacity: opts.opacity ?? 1,
+    frameColor: frameColor(),
     skipTaskbar: !!opts.skipTaskbar,
     w: opts.w || 880,
     h: opts.h || 620,
@@ -137,6 +143,11 @@ export async function mountPureRefWindow(root, params = null) {
     h('span', 'Cliquer pour déverrouiller · Ctrl+Alt+T en secours'));
 
   const shell = h('div.pureref-shell', stageHost, badge);
+  // In the desktop app the window itself draws the coloured frame.
+  if (nativeBridge.isNative) {
+    shell.classList.add('is-native');
+    nativeBridge.updateWindow('self', { frameColor: frameColor() }).catch(() => {});
+  }
   if (state.transparentBg) shell.classList.add('is-transparent-bg');
 
   const btnTopmost = h('button.pureref-btn', {

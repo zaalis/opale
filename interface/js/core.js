@@ -118,6 +118,10 @@ const ICONS = {
   drag: '<circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/>',
   'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
   'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
+  compose: '<path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="M18.4 3.6a2 2 0 0 1 2.8 2.8L12.5 15l-3.8 1 1-3.8Z"/>',
+  replace: '<path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/>',
+  diff: '<path d="M12 4v10M7 9h10M7 20h10"/>',
 };
 export function icon(name, size = 18) {
   return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -281,7 +285,7 @@ export function confirmDialog({ title, message, confirm = 'Confirmer', danger = 
 // -------------------------------------------------------------------- menus
 let openMenu = null, menuAnchor = null;
 export function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } menuAnchor?.setAttribute("aria-expanded", "false"); menuAnchor = null; }
-// items: { label, icon, run, danger, checked, disabled, hint } or 'separator'
+// items: { label, icon, run, danger, checked, disabled, hint }, { heading } or 'separator'
 export function showMenu(x, y, items, anchor = null) {
   if (openMenu && anchor && menuAnchor === anchor) { closeMenu(); return null; }
   closeMenu();
@@ -290,6 +294,7 @@ export function showMenu(x, y, items, anchor = null) {
   const menu = h('div.menu', { role: 'menu' });
   for (const item of items.filter(Boolean)) {
     if (item === 'separator') { menu.append(h('div.menu-separator')); continue; }
+    if (item.heading) { menu.append(h('div.menu-heading', item.heading)); continue; }
     menu.append(h(`button.menu-item${item.danger ? '.danger' : ''}`, {
       type: 'button', role: 'menuitem', disabled: !!item.disabled,
       onClick: () => { closeMenu(); item.run(); },

@@ -14,8 +14,10 @@ import {
   Meta,
   promptText,
   reportError,
+  showMenu,
   toast,
 } from './core.js';
+import { bindNoteInteractions, decorate } from './renderer.js';
 import { store } from './store.js';
 import { isRemote } from './remote.js';
 
@@ -69,13 +71,17 @@ function normalizeChats(raw) {
     messages: (Array.isArray(chat?.messages) ? chat.messages : []).slice(-MAX_CHAT_MESSAGES).flatMap((message) => {
       if (!message || !['user', 'assistant'].includes(message.role)) return [];
       const text = String(message.text || '').slice(0, MAX_CHAT_MESSAGE_CHARS);
-      if (!text && !(message.role === 'assistant' && message.streaming)) return [];
+      const error = String(message.error || '').slice(0, 500);
+      if (!text && !(message.role === 'assistant' && (message.streaming || message.stopped || error))) return [];
       return [{
         id: String(message.id || crypto.randomUUID()),
         role: message.role,
         text,
         action: String(message.action || ''),
         context: String(message.context || '').slice(0, 120),
+        prompt: String(message.prompt || '').slice(0, MAX_CHAT_MESSAGE_CHARS),
+        error,
+        stopped: !!message.stopped,
         streaming: !!message.streaming,
       }];
     }),
@@ -88,7 +94,14 @@ function normalizeChats(raw) {
 function loadChats() {
   try {
     const raw = localStorage.getItem(CHAT_STORAGE_KEY);
-    return normalizeChats(raw ? JSON.parse(raw) : null);
+    const saved = normalizeChats(raw ? JSON.parse(raw) : null);
+    // A reply still "streaming" on disk belongs to a session that was closed.
+    for (const message of saved.chats.flatMap((chat) => chat.messages)) {
+      if (!message.streaming) continue;
+      message.streaming = false;
+      message.stopped = !message.text;
+    }
+    return saved;
   } catch {
     return normalizeChats(null);
   }
@@ -104,12 +117,12 @@ function saveChats(chats, currentId) {
 function boundedHistory(messages) {
   let total = 0;
   const history = [];
-  for (const message of messages.slice(-MAX_HISTORY_MESSAGES)) {
+  for (const message of messages.slice(-MAX_HISTORY_MESSAGES).reverse()) {
     if (!message || !['user', 'assistant'].includes(message.role) || !String(message.text || '').trim()) continue;
     const left = MAX_HISTORY_CHARS - total;
     if (left <= 0) break;
     const text = String(message.text).slice(0, Math.min(MAX_CHAT_MESSAGE_CHARS, left));
-    history.push({ role: message.role, text });
+    history.unshift({ role: message.role, text });
     total += text.length;
   }
   return history;
@@ -255,20 +268,17 @@ class AssistantPanel {
   constructor() {
     this.container = null;
     this.providers = [];
-    this.allProvidersCount = 0;
     this.loadingProviders = false;
     this.selectedProvider = '';
     this.selectedModel = '';
-    this.activeAction = 'custom';
+    this.pendingAction = '';
     this.selection = null;
     this.running = false;
     this.currentRunId = '';
     this.abortController = null;
-    this.resultText = '';
-    this.resultAction = '';
-    this.resultPlan = null;
-    this.showDiff = false;
-    this.errorText = '';
+    this.diffId = '';
+    this.streamTimer = 0;
+    this.streamNode = null;
     this.unsubs = [];
     const savedChats = loadChats();
     this.chats = savedChats.chats;
@@ -279,6 +289,11 @@ class AssistantPanel {
 
   get activeChat() {
     return this.chats.find((chat) => chat.id === this.currentChatId) || this.chats[0];
+  }
+
+  get runningMessage() {
+    const chat = this.chats.find((item) => item.id === this.runningChatId);
+    return chat?.messages.find((item) => item.id === this.runningMessageId) || null;
   }
 
   persistChats() {
@@ -308,49 +323,36 @@ class AssistantPanel {
       document.removeEventListener('selectionchange', onSelectionChange);
     });
 
+    const refreshContext = (view) => {
+      if (view && view !== app.workspace?.activeView) return;
+      this.updateContext();
+      this.updateMessageActions();
+    };
+
     this.unsubs.push(
       bus.on('active-view', (view) => {
         if (!view || view.path !== this.selection?.path) this.selection = null;
         this.captureSelection();
-        this.updateContextBadge();
-        this.updateFooter();
+        refreshContext();
       }),
-      bus.on('note-content', () => {
-        this.updateContextBadge();
-        this.updateFooter();
-      }),
-      bus.on('note-rendered', (view) => {
-        if (view === app.workspace?.activeView) {
-          this.updateContextBadge();
-          this.updateFooter();
-        }
-      }),
-      bus.on('note-saved', (view) => {
-        if (view === app.workspace?.activeView) {
-          this.updateContextBadge();
-          this.updateFooter();
-        }
-      }),
+      bus.on('note-content', () => refreshContext()),
+      bus.on('note-rendered', refreshContext),
+      bus.on('note-saved', refreshContext),
       bus.on('design-connections', () => {
         this.loadProviders();
       }),
       bus.on('ai-progress', (event) => {
         if (!event || !this.running || event.runId !== this.currentRunId) return;
-        if (typeof event.delta === 'string' && event.delta) {
-          const chat = this.chats.find((item) => item.id === this.runningChatId);
-          const message = chat?.messages.find((item) => item.id === this.runningMessageId);
-          if (!message) return;
-          message.text += event.delta;
-          if (this.currentChatId === this.runningChatId) {
-            this.resultText = message.text;
-            this.renderResult();
-          }
-        }
+        if (typeof event.delta !== 'string' || !event.delta) return;
+        const message = this.runningMessage;
+        if (!message) return;
+        message.text += event.delta;
+        this.queueStreamRender();
       }),
     );
 
     this.captureSelection();
-    this.updateContextBadge();
+    this.updateContext();
     this.loadProviders();
   }
 
@@ -363,198 +365,182 @@ class AssistantPanel {
   }
 
   build() {
-    this.contextBadge = h('div.assistant-context-badge');
-    this.clearSelBtn = iconButton('x', 'Effacer la sélection capturée', () => {
-      this.selection = null;
-      this.updateContextBadge();
-      this.updateFooter();
-    }, '.assistant-clear-sel');
-    this.clearSelBtn.hidden = true;
-
-    this.refreshBtn = iconButton('refresh', 'Actualiser les modèles IA', () => this.loadProviders());
-    this.settingsBtn = iconButton('settings', 'Configurer Opal Design', () => app.settings_ui?.open('design'));
-
-    const header = h(
-      'div.assistant-header',
-      h('div.assistant-title-row',
-        h('span.assistant-brand-icon', { html: icon('sparkle', 16) }),
-        h('span.assistant-title', 'Assistant IA'),
-        h('div.assistant-header-actions', this.refreshBtn, this.settingsBtn),
-      ),
-      h('div.assistant-session-row',
-        this.chatSelect = h('select.select.assistant-session-select', {
-          'aria-label': 'Conversation IA',
-          onChange: () => this.selectChat(this.chatSelect.value),
-        }),
-        this.newChatBtn = iconButton('plus', 'Nouvelle conversation', () => this.newChat()),
-      ),
-      h('div.assistant-context-row', this.contextBadge, this.clearSelBtn),
-    );
-
-    this.providerSelect = h('select.select.assistant-select', {
-      'aria-label': 'Fournisseur IA',
-      onChange: () => this.onProviderChange(),
-    });
-    this.modelSelect = h('select.select.assistant-select', {
-      'aria-label': 'Modèle IA',
-      onChange: () => this.onModelChange(),
-    });
-    this.modelBar = h('div.assistant-model-bar', this.providerSelect, this.modelSelect);
+    this.titleText = h('span.assistant-title-text', 'Nouvelle conversation');
+    this.titleBtn = h('button.assistant-title-btn', {
+      type: 'button',
+      title: 'Conversations',
+      'aria-haspopup': 'menu',
+      onClick: () => this.openChatMenu(),
+    }, this.titleText, h('span.assistant-caret', { html: icon('chevron-down', 13) }));
+    this.newChatBtn = iconButton('compose', 'Nouvelle conversation', () => this.newChat());
+    this.settingsBtn = iconButton('settings', 'Configurer les modèles (Opal Design)', () => app.settings_ui?.open('design'));
+    const header = h('div.assistant-header', this.titleBtn, h('div.assistant-header-actions', this.newChatBtn, this.settingsBtn));
 
     this.emptyState = h(
       'div.assistant-empty',
       { hidden: true },
-      h('div.assistant-empty-icon', { html: icon('sparkle', 24) }),
+      h('div.assistant-logo', { html: icon('sparkle', 22) }),
       h('h3', 'Aucune IA texte configurée'),
       h('p', 'Connectez un fournisseur (OpenAI, Anthropic, Gemini, Mistral) ou utilisez un serveur local Ollama via Opal Design.'),
-      h(
-        'button.btn.primary.small',
-        { type: 'button', onClick: () => app.settings_ui?.open('design') },
-        'Configurer une IA (Opal Design / Ollama)',
-      ),
+      h('button.btn.primary.small', { type: 'button', onClick: () => app.settings_ui?.open('design') }, 'Configurer une IA'),
     );
 
-    this.chips = new Map();
-    this.actionsBar = h(
-      'div.assistant-actions',
-      { role: 'group', 'aria-label': 'Actions rapides IA' },
-      QUICK_ACTIONS.map((action) => {
-        const chip = h(
-          'button.assistant-chip',
-          {
-            type: 'button',
-            title: action.detail,
-            onClick: () => this.onChipClick(action.id),
-          },
-          h('span.assistant-chip-icon', { html: icon(action.icon, 13) }),
-          h('span', action.label),
-        );
-        this.chips.set(action.id, chip);
-        return chip;
-      }),
-    );
-    this.actionsMenu = h(
-      'details.assistant-actions-menu',
-      h('summary', h('span', { html: icon('sparkle', 13) }), 'Actions rapides'),
-      this.actionsBar,
-    );
+    this.thread = h('div.assistant-thread', { onScroll: () => this.updateScrollButton() });
+    bindNoteInteractions(this.thread, {
+      get path() { return app.workspace?.activeView?.path || ''; },
+      toggleTask() {},
+    });
+    this.scrollBtn = h('button.assistant-scroll-down', {
+      type: 'button',
+      hidden: true,
+      title: 'Aller au dernier message',
+      'aria-label': 'Aller au dernier message',
+      html: icon('arrow-down', 15),
+      onClick: () => { this.thread.scrollTo({ top: this.thread.scrollHeight, behavior: 'smooth' }); },
+    });
 
-    this.promptInput = h('textarea.text-input.assistant-prompt', {
+    this.contextRow = h('div.assistant-context');
+    this.promptInput = h('textarea.assistant-prompt', {
       rows: 1,
-      placeholder: 'Écrivez un message…',
-      'aria-label': 'Instruction pour l’assistant IA',
-      onInput: () => {
-        if (this.promptInput.value.trim()) {
-          this.activeAction = 'custom';
-          this.updateChips();
-        }
-        this.resizeComposer();
-      },
+      placeholder: 'Envoyez un message…',
+      'aria-label': 'Message pour l’assistant IA',
+      onInput: () => this.resizeComposer(),
       onKeydown: (event) => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
-          this.run(this.activeAction || 'custom');
+          this.send();
         }
       },
     });
-
-    this.sendBtn = h(
-      'button.btn.primary.small',
-      { type: 'button', onClick: () => this.run(this.activeAction || 'custom') },
-      h('span', { html: icon('sparkle', 14) }),
-      'Envoyer',
-    );
-    this.stopBtn = h(
-      'button.btn.danger.small',
-      { type: 'button', hidden: true, onClick: () => this.stop() },
-      h('span', { html: icon('x', 14) }),
-      'Arrêter',
-    );
-    this.statusEl = h('span.assistant-status', { role: 'status' });
-
-    const composer = h(
+    this.toolsBtn = h('button.assistant-tool', {
+      type: 'button',
+      title: 'Actions rapides',
+      'aria-label': 'Actions rapides',
+      'aria-haspopup': 'menu',
+      html: icon('plus', 17),
+      onClick: () => this.openToolsMenu(),
+    });
+    this.modelText = h('span.assistant-model-name', 'Modèle');
+    this.modelBtn = h('button.assistant-model', {
+      type: 'button',
+      title: 'Choisir le modèle',
+      'aria-haspopup': 'menu',
+      onClick: () => this.openModelMenu(),
+    }, this.modelText, h('span.assistant-caret', { html: icon('chevron-down', 12) }));
+    this.sendBtn = h('button.assistant-send', {
+      type: 'button',
+      title: 'Envoyer (Entrée)',
+      'aria-label': 'Envoyer',
+      html: icon('arrow-up', 16),
+      onClick: () => this.send(),
+    });
+    this.stopBtn = h('button.assistant-send.is-stop', {
+      type: 'button',
+      hidden: true,
+      title: 'Arrêter la génération',
+      'aria-label': 'Arrêter la génération',
+      html: icon('stop', 16),
+      onClick: () => this.stop(),
+    });
+    this.composer = h(
       'div.assistant-composer',
+      { onClick: (event) => { if (event.target === this.composer) this.promptInput.focus(); } },
+      this.contextRow,
       this.promptInput,
-      h('div.assistant-composer-bar', this.statusEl, h('div.assistant-composer-btns', this.stopBtn, this.sendBtn)),
+      h('div.assistant-composer-bar', this.toolsBtn, this.modelBtn, h('span.assistant-composer-gap'), this.stopBtn, this.sendBtn),
     );
 
-    this.diffToggleBtn = h(
-      'button.btn.small',
-      {
-        type: 'button',
-        hidden: true,
-        onClick: () => {
-          this.showDiff = !this.showDiff;
-          this.renderResult();
-        },
-      },
-      'Aperçu Diff',
+    this.bodyWrap = h(
+      'div.assistant-workspace',
+      h('div.assistant-thread-wrap', this.thread, this.scrollBtn),
+      this.composer,
+      h('div.assistant-footnote', 'L’IA peut se tromper. Vérifiez les réponses importantes.'),
     );
-
-    this.resultMeta = h('div.assistant-result-head', { hidden: true }, h('span.assistant-result-label', 'Résultat'), this.diffToggleBtn);
-    this.resultBody = h('div.assistant-result-body');
-    this.resultSection = h('div.assistant-output', this.resultBody, this.resultMeta);
-
-    this.btnInsert = h('button.btn.small', { type: 'button', onClick: () => this.insertIntoNote() }, 'Insérer dans la note');
-    this.btnReplace = h('button.btn.small', { type: 'button', onClick: () => this.replaceInNote() }, 'Remplacer');
-    this.btnNewNote = h('button.btn.small', { type: 'button', onClick: () => this.createNewNote() }, 'Créer une nouvelle note');
-    this.btnCopy = h('button.btn.small', { type: 'button', onClick: () => this.copyResult() }, 'Copier');
-    this.btnApplyStructure = h(
-      'button.btn.primary.small',
-      { type: 'button', hidden: true, onClick: () => this.applyStructure() },
-      'Créer la structure dans le coffre',
-    );
-
-    this.footer = h(
-      'div.assistant-footer-actions',
-      { hidden: true },
-      this.btnApplyStructure,
-      this.btnInsert,
-      this.btnReplace,
-      this.btnCopy,
-      this.moreActions = h('details.assistant-more-actions', h('summary', 'Plus'), this.btnNewNote),
-    );
-
-    this.bodyWrap = h('div.assistant-workspace', this.actionsMenu, this.resultSection, this.footer, composer);
-    this.el = h('div.assistant-panel', header, this.modelBar, this.emptyState, this.bodyWrap);
+    this.el = h('div.assistant-panel', header, this.emptyState, this.bodyWrap);
     this.container.replaceChildren(this.el);
-    this.syncChatSelector();
-    this.updateChips();
-    this.renderResult();
+    this.renderThread({ toBottom: true });
+    this.updateContext();
   }
 
   resizeComposer() {
     if (!this.promptInput) return;
     this.promptInput.style.height = 'auto';
-    this.promptInput.style.height = `${Math.min(this.promptInput.scrollHeight, 132)}px`;
+    this.promptInput.style.height = `${Math.min(this.promptInput.scrollHeight, 160)}px`;
+    this.updateRunState();
   }
 
-  syncChatSelector() {
-    if (!this.chatSelect) return;
-    const active = this.activeChat;
-    this.chatSelect.replaceChildren(...this.chats.map((chat) => h('option', {
-      value: chat.id,
-      selected: chat.id === active?.id,
-    }, chat.title || 'Conversation')));
-    this.chatSelect.value = active?.id || '';
+  // Opens a menu above (composer) or below (header) its button.
+  openMenuFor(button, items, above = false) {
+    const rect = button.getBoundingClientRect();
+    const menu = showMenu(rect.left, rect.bottom + 6, items, button);
+    if (!menu) return;
+    menu.classList.add('assistant-menu');
+    const top = above ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6;
+    menu.style.top = `${Math.max(6, Math.min(top, window.innerHeight - menu.offsetHeight - 6))}px`;
+    menu.style.left = `${Math.max(6, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 6))}px`;
+  }
+
+  openChatMenu() {
+    this.openMenuFor(this.titleBtn, [
+      { heading: 'Conversations' },
+      ...this.chats.map((chat) => ({
+        label: chat.title || 'Conversation',
+        checked: chat.id === this.currentChatId,
+        run: () => this.selectChat(chat.id),
+      })),
+      'separator',
+      { label: 'Nouvelle conversation', icon: 'compose', run: () => this.newChat() },
+      { label: 'Supprimer cette conversation', icon: 'trash', danger: true, disabled: !this.activeChat?.messages.length, run: () => this.deleteChat() },
+    ]);
+  }
+
+  openModelMenu() {
+    const items = [];
+    for (const provider of this.providers) {
+      items.push({ heading: provider.label || provider.id });
+      for (const model of provider.models || []) {
+        items.push({
+          label: model.label || model.id,
+          checked: provider.id === this.selectedProvider && model.id === this.selectedModel,
+          run: () => this.chooseModel(provider.id, model.id),
+        });
+      }
+    }
+    items.push('separator',
+      { label: 'Actualiser les modèles', icon: 'refresh', run: () => this.loadProviders() },
+      { label: 'Configurer les fournisseurs', icon: 'settings', run: () => app.settings_ui?.open('design') });
+    this.openMenuFor(this.modelBtn, items, true);
+  }
+
+  openToolsMenu() {
+    this.openMenuFor(this.toolsBtn, [
+      { heading: 'Actions rapides' },
+      ...QUICK_ACTIONS.map((action) => ({
+        label: action.label,
+        icon: action.icon,
+        disabled: this.running,
+        run: () => this.onQuickAction(action.id),
+      })),
+    ], true);
   }
 
   newChat() {
     if (this.running) this.stop();
-    const chat = makeChat();
-    this.chats.unshift(chat);
-    this.chats = this.chats.slice(0, MAX_SAVED_CHATS);
+    // Never stack up blank conversations.
+    let chat = this.chats.find((item) => !item.messages.length);
+    if (!chat) {
+      chat = makeChat();
+      this.chats.unshift(chat);
+      this.chats = this.chats.slice(0, MAX_SAVED_CHATS);
+    }
     this.currentChatId = chat.id;
-    this.resultText = '';
-    this.resultAction = '';
-    this.resultPlan = null;
-    this.errorText = '';
-    this.showDiff = false;
-    this.syncChatSelector();
+    this.diffId = '';
+    this.pendingAction = '';
     this.promptInput.value = '';
     this.resizeComposer();
     this.persistChats();
-    this.renderResult();
+    this.updateContext();
+    this.renderThread({ toBottom: true });
     this.promptInput.focus();
   }
 
@@ -562,16 +548,28 @@ class AssistantPanel {
     if (!this.chats.some((chat) => chat.id === id) || id === this.currentChatId) return;
     if (this.running) this.stop();
     this.currentChatId = id;
-    this.errorText = '';
-    this.showDiff = false;
-    const chat = this.activeChat;
-    const latest = [...(chat?.messages || [])].reverse().find((message) => message.role === 'assistant' && message.text);
-    this.resultText = latest?.text || '';
-    this.resultAction = latest?.action || '';
-    this.resultPlan = this.resultAction === 'project-structure' ? parsePlanFromText(this.resultText) : null;
-    this.syncChatSelector();
+    this.diffId = '';
     this.persistChats();
-    this.renderResult();
+    this.renderThread({ toBottom: true });
+  }
+
+  async deleteChat() {
+    const chat = this.activeChat;
+    if (!chat) return;
+    const ok = await confirmDialog({
+      title: 'Supprimer la conversation',
+      message: `Supprimer « ${chat.title || 'Conversation'} » ? Cette action est définitive.`,
+      confirm: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    if (this.runningChatId === chat.id) this.stop();
+    this.chats = this.chats.filter((item) => item.id !== chat.id);
+    if (!this.chats.length) this.chats.push(makeChat());
+    this.currentChatId = this.chats[0].id;
+    this.diffId = '';
+    this.persistChats();
+    this.renderThread({ toBottom: true });
   }
 
   captureSelection() {
@@ -580,18 +578,16 @@ class AssistantPanel {
     const hit = readViewSelection(view);
     if (hit) {
       this.selection = hit;
-      this.updateContextBadge();
-      this.updateFooter();
+      this.updateContext();
+      this.updateMessageActions();
       return;
     }
     // Si le focus est toujours dans la vue note et que la sélection est vide, on efface.
     const activeEl = document.activeElement;
-    if (view.el && activeEl && view.el.contains(activeEl)) {
-      if (this.selection) {
-        this.selection = null;
-        this.updateContextBadge();
-        this.updateFooter();
-      }
+    if (view.el && activeEl && view.el.contains(activeEl) && this.selection) {
+      this.selection = null;
+      this.updateContext();
+      this.updateMessageActions();
     }
   }
 
@@ -612,7 +608,7 @@ class AssistantPanel {
       const words = countWords(view.content || '');
       return {
         kind: 'note',
-        badge: `Note active · ${name}${words ? ` (${words} mots)` : ''}`,
+        badge: `${name}${words ? ` · ${words} mot${words > 1 ? 's' : ''}` : ''}`,
         title: name,
         path: view.path || '',
         text: view.content || '',
@@ -623,28 +619,46 @@ class AssistantPanel {
       const count = Array.isArray(view.doc?.elements) ? view.doc.elements.length : 0;
       return {
         kind: 'board',
-        badge: `Moodboard actif · ${name}${count ? ` (${count} élém.)` : ''}`,
+        badge: `${name}${count ? ` · ${count} élément${count > 1 ? 's' : ''}` : ''}`,
         title: name,
         path: view.path || '',
         text: extractBoardContext(view),
       };
     }
-    return {
-      kind: 'none',
-      badge: 'Aucun document actif',
-      title: '',
-      path: '',
-      text: '',
-    };
+    return { kind: 'none', badge: '', title: '', path: '', text: '' };
   }
 
-  updateContextBadge() {
-    if (!this.contextBadge) return;
+  // Chips above the message box: what will be sent along with the message.
+  updateContext() {
+    if (!this.contextRow) return;
     const info = this.getContextInfo();
-    this.contextBadge.textContent = info.badge;
-    this.contextBadge.dataset.kind = info.kind;
-    this.contextBadge.title = info.path || info.badge;
-    if (this.clearSelBtn) this.clearSelBtn.hidden = info.kind !== 'selection';
+    const chips = [];
+    const chip = (kind, iconName, label, title, onRemove) => h(`span.assistant-chip.is-${kind}`, { title },
+      h('span.assistant-chip-icon', { html: icon(iconName, 13) }),
+      h('span.assistant-chip-label', label),
+      onRemove ? iconButton('x', 'Retirer', onRemove, '.assistant-chip-remove') : null);
+    if (this.pendingAction) {
+      const action = QUICK_ACTIONS.find((item) => item.id === this.pendingAction);
+      chips.push(chip('action', action?.icon || 'sparkle', action?.label || this.pendingAction, action?.detail || '', () => this.setPendingAction('')));
+    }
+    if (info.kind !== 'none') {
+      const iconName = info.kind === 'board' ? 'layers' : info.kind === 'selection' ? 'outline' : 'file';
+      chips.push(chip(info.kind, iconName, info.badge, info.path || info.badge, info.kind === 'selection'
+        ? () => { this.selection = null; this.updateContext(); this.updateMessageActions(); }
+        : null));
+    }
+    this.contextRow.replaceChildren(...chips);
+    this.contextRow.hidden = !chips.length;
+  }
+
+  setPendingAction(id) {
+    this.pendingAction = id;
+    this.promptInput.placeholder = id === 'project-structure'
+      ? 'Décrivez votre projet (carnet de recherche, jeu, cours…)'
+      : 'Envoyez un message…';
+    this.updateContext();
+    this.updateRunState();
+    this.promptInput.focus();
   }
 
   async loadProviders() {
@@ -652,7 +666,7 @@ class AssistantPanel {
     if (isRemote) {
       this.remoteDisabled = true;
       this.providers = [];
-      this.syncModelSelectors();
+      this.syncModels();
       return;
     }
     this.loadingProviders = true;
@@ -660,92 +674,58 @@ class AssistantPanel {
       const data = await api('/api/ai/providers');
       this.remoteDisabled = false;
       this.providers = Array.isArray(data?.configured) ? data.configured : [];
-      this.allProvidersCount = Number(data?.allProvidersCount || 0);
-      this.syncModelSelectors();
+      this.loadError = '';
     } catch (error) {
       this.providers = [];
-      if (error?.status === 403 || error?.code === 'web-disabled') {
-        this.remoteDisabled = true;
-        this.syncModelSelectors();
-      } else {
-        this.syncModelSelectors();
-        if (this.statusEl) this.statusEl.textContent = error.message || 'Erreur de chargement IA.';
-      }
+      if (error?.status === 403 || error?.code === 'web-disabled') this.remoteDisabled = true;
+      else this.loadError = error.message || 'Erreur de chargement des modèles.';
     } finally {
       this.loadingProviders = false;
     }
+    this.syncModels();
   }
 
-  syncModelSelectors() {
+  syncModels() {
     if (!this.el) return;
     const hasProviders = this.providers.length > 0;
     this.emptyState.hidden = hasProviders;
-    if (this.remoteDisabled) {
-      const title = this.emptyState.querySelector('h3');
-      const desc = this.emptyState.querySelector('p');
-      const btn = this.emptyState.querySelector('button');
-      if (title) title.textContent = 'Assistant IA indisponible à distance';
-      if (desc) desc.textContent = 'L’assistant IA est accessible uniquement depuis l’application Opale sur l’ordinateur.';
-      if (btn) btn.hidden = true;
-    }
-    this.modelBar.hidden = !hasProviders;
     this.bodyWrap.hidden = !hasProviders;
+    const title = this.emptyState.querySelector('h3');
+    const desc = this.emptyState.querySelector('p');
+    const btn = this.emptyState.querySelector('button');
+    if (this.remoteDisabled) {
+      title.textContent = 'Assistant IA indisponible à distance';
+      desc.textContent = 'L’assistant IA est accessible uniquement depuis l’application Opale sur l’ordinateur.';
+      btn.hidden = true;
+    } else if (this.loadError && !hasProviders) {
+      desc.textContent = this.loadError;
+    }
     if (!hasProviders) return;
 
     const saved = loadSavedChoice();
     const wantedProvider = this.selectedProvider || saved.provider;
     const provider = this.providers.find((p) => p.id === wantedProvider) || this.providers[0];
-    this.selectedProvider = provider.id;
-
-    this.providerSelect.replaceChildren(
-      ...this.providers.map((p) =>
-        h('option', { value: p.id, selected: p.id === provider.id }, p.label || p.id),
-      ),
-    );
-
     const models = Array.isArray(provider.models) ? provider.models : [];
     const wantedModel = this.selectedModel || saved.model;
     const model = models.find((m) => m.id === wantedModel) || models[0];
-    this.selectedModel = model ? model.id : '';
-
-    this.modelSelect.replaceChildren(
-      ...models.map((m) =>
-        h('option', { value: m.id, selected: m.id === this.selectedModel }, m.label || m.id),
-      ),
-    );
-    saveChoice(this.selectedProvider, this.selectedModel);
+    this.chooseModel(provider.id, model ? model.id : '');
   }
 
-  onProviderChange() {
-    this.selectedProvider = this.providerSelect.value;
-    const provider = this.providers.find((p) => p.id === this.selectedProvider);
-    const models = provider?.models || [];
-    this.selectedModel = models[0]?.id || '';
-    this.syncModelSelectors();
+  chooseModel(providerId, modelId) {
+    this.selectedProvider = providerId;
+    this.selectedModel = modelId;
+    const provider = this.providers.find((p) => p.id === providerId);
+    const model = provider?.models?.find((m) => m.id === modelId);
+    this.modelText.textContent = model?.label || model?.id || 'Modèle';
+    this.modelBtn.title = provider ? `${provider.label || provider.id} · ${this.modelText.textContent}` : 'Choisir le modèle';
+    saveChoice(providerId, modelId);
   }
 
-  onModelChange() {
-    this.selectedModel = this.modelSelect.value;
-    saveChoice(this.selectedProvider, this.selectedModel);
-  }
-
-  updateChips() {
-    for (const [id, chip] of this.chips) {
-      const active = id === this.activeAction;
-      chip.classList.toggle('active', active);
-      chip.setAttribute('aria-pressed', String(active));
-    }
-  }
-
-  onChipClick(actionId) {
-    this.activeAction = actionId;
-    this.updateChips();
-    this.actionsMenu.open = false;
+  onQuickAction(actionId) {
     const ctx = this.getContextInfo();
     const prompt = this.promptInput.value.trim();
     if (actionId === 'project-structure' && !prompt && !ctx.text.trim()) {
-      this.promptInput.placeholder = 'Décrivez votre projet (ex : Carnet de recherche, Jeu 3D, Cours…)';
-      this.promptInput.focus();
+      this.setPendingAction(actionId);
       return;
     }
     this.run(actionId);
@@ -755,26 +735,21 @@ class AssistantPanel {
     app.layout?.show?.('right', 'assistant');
     if (!this.el) return;
     this.captureSelection();
-    this.updateContextBadge();
+    this.updateContext();
     await this.loadProviders();
 
-    if (presetAction) {
-      this.activeAction = presetAction;
-      this.updateChips();
-    }
     if (typeof customPrompt === 'string' && customPrompt.trim()) {
       this.promptInput.value = customPrompt;
+      this.resizeComposer();
     }
 
-    const hasProviders = this.providers.length > 0;
-    const ctx = this.getContextInfo();
-    const hasPrompt = !!this.promptInput.value.trim();
-
-    if (hasProviders && presetAction) {
-      if (hasPrompt || (presetAction !== 'custom' && presetAction !== 'project-structure' && ctx.text.trim()) || (presetAction === 'project-structure' && ctx.text.trim())) {
+    if (this.providers.length && presetAction) {
+      const hasContext = !!this.getContextInfo().text.trim();
+      if (this.promptInput.value.trim() || (presetAction !== 'custom' && hasContext)) {
         await this.run(presetAction);
         return;
       }
+      if (presetAction === 'project-structure') this.setPendingAction(presetAction);
     }
     this.promptInput.focus();
   }
@@ -800,83 +775,81 @@ class AssistantPanel {
       this.abortController.abort();
       this.abortController = null;
     }
-    if (this.running) {
-      const chat = this.chats.find((item) => item.id === this.runningChatId);
-      const message = chat?.messages.find((item) => item.id === this.runningMessageId);
-      if (message) message.streaming = false;
-      this.running = false;
-      this.currentRunId = '';
-      this.runningChatId = '';
-      this.runningMessageId = '';
-      this.updateRunState();
-      if (this.statusEl) this.statusEl.textContent = 'Génération arrêtée.';
-      this.persistChats();
-      this.renderResult();
+    if (!this.running) return;
+    const message = this.runningMessage;
+    if (message) {
+      message.streaming = false;
+      message.stopped = !message.text;
     }
+    this.running = false;
+    this.currentRunId = '';
+    this.runningChatId = '';
+    this.runningMessageId = '';
+    this.persistChats();
+    this.renderThread();
+    this.updateRunState();
   }
 
   updateRunState() {
     if (!this.el) return;
     this.sendBtn.hidden = this.running;
-    this.sendBtn.disabled = this.running;
+    this.sendBtn.disabled = !this.promptInput.value.trim() && !this.pendingAction;
     this.stopBtn.hidden = !this.running;
-    for (const chip of this.chips.values()) chip.disabled = this.running;
-    this.providerSelect.disabled = this.running;
-    this.modelSelect.disabled = this.running;
-    this.newChatBtn.disabled = false;
+    this.modelBtn.disabled = this.running;
     this.el.classList.toggle('is-running', this.running);
   }
 
-  async run(action = 'custom') {
+  // The message box's own button: never does anything on an empty box.
+  send() {
+    if (this.running) return;
+    if (!this.promptInput.value.trim() && !this.pendingAction) return;
+    this.run(this.pendingAction || 'custom');
+  }
+
+  async run(action = 'custom', { prompt: given = null } = {}) {
     if (this.running) this.stop();
     if (!this.providers.length) {
       app.settings_ui?.open('design');
       return;
     }
 
-    const prompt = this.promptInput.value.trim();
+    const prompt = (given === null ? this.promptInput.value : given).trim();
     const ctx = this.getContextInfo();
     if (action === 'custom' && !prompt && !ctx.text.trim()) {
       this.promptInput.focus();
       toast('Écrivez une instruction ou ouvrez une note.');
       return;
     }
-    if (action !== 'custom' && action !== 'project-structure' && !prompt && !ctx.text.trim()) {
-      toast('Ouvrez une note ou sélectionnez du texte pour cette action.');
+    if (action !== 'custom' && !prompt && !ctx.text.trim()) {
+      if (action === 'project-structure') this.setPendingAction(action);
+      else toast('Ouvrez une note ou sélectionnez du texte pour cette action.');
       return;
     }
 
-    this.activeAction = action;
-    this.updateChips();
     const chat = this.activeChat;
     const history = boundedHistory(chat.messages);
-    const visiblePrompt = prompt || (action === 'custom'
-      ? (ctx.kind === 'selection' ? `Aide-moi avec cette sélection dans « ${ctx.title} ».` : `Aide-moi avec ${ctx.title ? `« ${ctx.title} »` : 'le document actif'}.`)
-      : `${QUICK_ACTIONS.find((item) => item.id === action)?.label || 'Analyser'} · ${ctx.title || 'document actif'}`);
-    const userMessage = { id: crypto.randomUUID(), role: 'user', text: visiblePrompt, action, context: ctx.badge };
+    const label = QUICK_ACTIONS.find((item) => item.id === action)?.label;
+    const visiblePrompt = label
+      ? (prompt ? `${label} : ${prompt}` : `${label} · ${ctx.title || 'document actif'}`)
+      : prompt || (ctx.kind === 'selection' ? `Aide-moi avec cette sélection dans « ${ctx.title} ».` : `Aide-moi avec ${ctx.title ? `« ${ctx.title} »` : 'le document actif'}.`);
+    const userMessage = { id: crypto.randomUUID(), role: 'user', text: visiblePrompt, prompt, action, context: ctx.badge };
     const assistantMessage = { id: crypto.randomUUID(), role: 'assistant', text: '', action, streaming: true };
+    if (!chat.messages.length) chat.title = visiblePrompt.slice(0, 42) || 'Nouvelle conversation';
     chat.messages.push(userMessage, assistantMessage);
     chat.messages = chat.messages.slice(-MAX_CHAT_MESSAGES);
     chat.updatedAt = Date.now();
-    if (chat.title === 'Nouvelle conversation') chat.title = visiblePrompt.slice(0, 42) || 'Nouvelle conversation';
     this.runningChatId = chat.id;
     this.runningMessageId = assistantMessage.id;
-    this.syncChatSelector();
     this.persistChats();
-    this.promptInput.value = '';
-    this.resizeComposer();
+    if (given === null) this.promptInput.value = '';
     this.running = true;
+    this.diffId = '';
+    if (this.pendingAction) this.setPendingAction('');
+    this.resizeComposer();
     const runId = crypto.randomUUID();
     this.currentRunId = runId;
     this.abortController = new AbortController();
-    this.resultText = '';
-    this.resultAction = action;
-    this.resultPlan = null;
-    this.showDiff = false;
-    this.errorText = '';
-    this.updateRunState();
-    this.statusEl.textContent = 'Génération en cours…';
-    this.renderResult();
+    this.renderThread({ toBottom: true });
 
     const contextPayload = ctx.text
       ? { path: ctx.path, title: ctx.title, kind: ctx.kind, text: ctx.text }
@@ -899,99 +872,192 @@ class AssistantPanel {
       });
       const data = await response.json().catch(() => ({}));
       if (this.currentRunId !== runId) return;
-      if (!response.ok) {
-        throw new Error(data.error || `Erreur ${response.status}`);
-      }
+      if (!response.ok) throw new Error(data.error || `Erreur ${response.status}`);
       assistantMessage.text = String(data.text || assistantMessage.text || '');
-      assistantMessage.streaming = false;
-      this.resultText = assistantMessage.text;
-      this.resultPlan = data.plan || (action === 'project-structure' ? parsePlanFromText(this.resultText) : null);
-      this.statusEl.textContent = `${this.resultText.length} caractères générés`;
+      if (data.plan) assistantMessage.plan = data.plan;
+      if (!assistantMessage.text) assistantMessage.error = 'Le modèle n’a renvoyé aucune réponse.';
     } catch (error) {
       if (this.currentRunId !== runId) return;
-      assistantMessage.streaming = false;
-      if (error.name === 'AbortError') {
-        this.statusEl.textContent = 'Génération interrompue.';
-      } else {
-        this.errorText = error.message || String(error);
-        this.statusEl.textContent = 'Échec de la génération.';
-        reportError(error);
+      if (error.name !== 'AbortError') {
+        console.error(error);
+        assistantMessage.error = error.message || String(error);
       }
     } finally {
       if (this.currentRunId === runId) {
+        assistantMessage.streaming = false;
         this.running = false;
         this.abortController = null;
         this.runningChatId = '';
         this.runningMessageId = '';
         chat.updatedAt = Date.now();
         this.persistChats();
-        this.syncChatSelector();
-        this.renderResult();
+        this.renderThread();
         this.updateRunState();
       }
     }
   }
 
-  renderResult() {
-    if (!this.resultBody) return;
-    const chat = this.activeChat;
-    const messages = chat?.messages || [];
-    const wasNearBottom = this.resultBody.scrollHeight - this.resultBody.scrollTop - this.resultBody.clientHeight < 72;
-    const latestAssistant = [...messages].reverse().find((message) => message.role === 'assistant' && message.text);
-    this.resultText = latestAssistant?.text || '';
-    this.resultAction = latestAssistant?.action || '';
-    this.resultPlan = this.resultAction === 'project-structure' ? (this.resultPlan || parsePlanFromText(this.resultText)) : null;
-    const canDiff = !this.running && !!this.resultText && this.resultAction !== 'project-structure' && !!this.getReplaceTargetText();
-    this.resultMeta.hidden = !this.resultText;
-    this.diffToggleBtn.hidden = !canDiff;
-    this.diffToggleBtn.classList.toggle('active', this.showDiff);
-    this.diffToggleBtn.textContent = this.showDiff ? 'Voir le rendu' : 'Aperçu Diff';
-
-    const ctxPath = app.workspace?.activeView?.path || '';
-    const children = messages.map((message) => {
-      const isLatest = message === latestAssistant;
-      const body = message.role === 'user'
-        ? h('div.assistant-message-text', message.text)
-        : isLatest && this.showDiff && canDiff
-          ? h('div.assistant-diff', { role: 'region', 'aria-label': 'Aperçu des différences' },
-              computeLineDiff(this.getReplaceTargetText(), message.text).map((row) => h(
-                `div.assistant-diff-line.is-${row.kind}`,
-                h('span.assistant-diff-sign', row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ' '),
-                h('span.assistant-diff-text', row.text || ' '),
-              )))
-          : isLatest && this.resultAction === 'project-structure' && this.resultPlan && !this.running
-            ? this.renderPlanPreview(this.resultPlan)
-            : message.text
-              ? h('div.assistant-markdown.markdown', { html: Markdown.render(message.text, store.renderContext(ctxPath)) })
-              : message.streaming
-                ? h('div.assistant-streaming', h('span.assistant-dot'), 'Réflexion en cours…')
-                : null;
-      return h(
-        `article.assistant-message.is-${message.role}`,
-        h('div.assistant-message-avatar', message.role === 'user' ? 'Vous' : h('span', { html: icon('sparkle', 13) })),
-        h('div.assistant-message-main',
-          h('div.assistant-message-label', message.role === 'user' ? 'Vous' : 'Assistant'),
-          message.role === 'user' && message.context ? h('div.assistant-message-context', message.context) : null,
-          body,
-        ),
-      );
-    });
-
-    if (!messages.length) {
-      children.push(h('div.assistant-welcome',
-        h('span.assistant-welcome-icon', { html: icon('sparkle', 20) }),
-        h('strong', 'Comment puis-je vous aider ?'),
-        h('span', 'Je peux travailler à partir du document actif et garder le fil de cette conversation.'),
-      ));
-    }
-    if (this.errorText) children.push(h('div.assistant-error', this.errorText));
-    this.resultBody.replaceChildren(...children);
-    if (wasNearBottom || this.running && this.currentChatId === this.runningChatId) this.resultBody.scrollTop = this.resultBody.scrollHeight;
-
-    this.updateFooter();
+  // Ask the last question again, replacing its answer.
+  regenerate() {
+    const messages = this.activeChat?.messages || [];
+    const answer = messages[messages.length - 1];
+    const question = messages[messages.length - 2];
+    if (this.running || answer?.role !== 'assistant' || question?.role !== 'user') return;
+    // Conversations saved by an earlier version kept only the visible text.
+    const prompt = question.prompt || (question.action === 'custom' ? question.text : '');
+    if (!prompt && !this.getContextInfo().text.trim()) return toast('Ouvrez le document d’origine pour régénérer cette réponse.');
+    messages.splice(-2, 2);
+    this.run(question.action || 'custom', { prompt });
   }
 
-  renderPlanPreview(plan) {
+  isNearBottom() {
+    return this.thread.scrollHeight - this.thread.scrollTop - this.thread.clientHeight < 72;
+  }
+
+  updateScrollButton() {
+    this.scrollBtn.hidden = this.isNearBottom();
+  }
+
+  // Streaming repaints only the reply being written, at most ~12 times a second.
+  queueStreamRender() {
+    if (this.streamTimer) return;
+    this.streamTimer = setTimeout(() => {
+      this.streamTimer = 0;
+      const message = this.runningMessage;
+      if (!message || !this.streamNode?.isConnected || this.currentChatId !== this.runningChatId) return;
+      const stick = this.isNearBottom();
+      this.streamNode.replaceChildren(this.renderMarkdown(message.text));
+      if (stick) this.thread.scrollTop = this.thread.scrollHeight;
+      this.updateScrollButton();
+    }, 80);
+  }
+
+  renderMarkdown(text) {
+    const node = h('div.assistant-markdown.markdown', { html: Markdown.render(text, store.renderContext(app.workspace?.activeView?.path || '')) });
+    decorate(node);
+    return node;
+  }
+
+  renderThread({ toBottom = false } = {}) {
+    if (!this.thread) return;
+    const chat = this.activeChat;
+    const messages = chat?.messages || [];
+    const stick = toBottom || this.isNearBottom();
+    const latest = messages[messages.length - 1];
+    this.streamNode = null;
+    this.titleText.textContent = messages.length ? chat.title || 'Conversation' : 'Nouvelle conversation';
+    this.thread.classList.toggle('is-empty', !messages.length);
+    this.thread.replaceChildren(...(messages.length
+      ? messages.map((message) => message.role === 'user' ? this.renderQuestion(message) : this.renderAnswer(message, message === latest))
+      : [this.renderWelcome()]));
+    this.updateMessageActions();
+    if (stick) this.thread.scrollTop = messages.length ? this.thread.scrollHeight : 0;
+    this.updateScrollButton();
+  }
+
+  renderWelcome() {
+    return h('div.assistant-welcome',
+      h('div.assistant-logo', { html: icon('sparkle', 22) }),
+      h('h3', 'Comment puis-je vous aider ?'),
+      h('p', 'Posez une question sur le document ouvert, ou partez d’une suggestion.'),
+      h('div.assistant-suggestions', QUICK_ACTIONS.map((action) => h('button.assistant-suggestion', {
+        type: 'button',
+        title: action.detail,
+        onClick: () => this.onQuickAction(action.id),
+      }, h('span.assistant-suggestion-icon', { html: icon(action.icon, 15) }), h('strong', action.label), h('span', action.detail)))),
+    );
+  }
+
+  renderQuestion(message) {
+    return h('article.assistant-message.is-user',
+      message.context ? h('div.assistant-message-context', message.context) : null,
+      h('div.assistant-bubble', message.text));
+  }
+
+  renderAnswer(message, isLatest) {
+    const writing = this.running && message.id === this.runningMessageId;
+    const isPlan = message.action === 'project-structure';
+    const plan = isPlan && !writing ? message.plan || parsePlanFromText(message.text) : null;
+    const showDiff = !writing && this.diffId === message.id && !plan;
+    const body = h('div.assistant-answer');
+
+    if (writing) {
+      this.streamNode = body;
+      body.append(message.text ? this.renderMarkdown(message.text) : h('div.assistant-typing', { 'aria-label': 'Réflexion en cours' }, h('i'), h('i'), h('i')));
+    } else if (showDiff) {
+      body.append(h('div.assistant-diff', { role: 'region', 'aria-label': 'Aperçu des différences' },
+        computeLineDiff(this.getReplaceTargetText(), message.text).map((row) => h(
+          `div.assistant-diff-line.is-${row.kind}`,
+          h('span.assistant-diff-sign', row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ' '),
+          h('span.assistant-diff-text', row.text || ' '),
+        ))));
+    } else if (plan) {
+      body.append(this.renderPlanPreview(plan, message));
+    } else if (message.text) {
+      body.append(this.renderMarkdown(message.text));
+    }
+
+    if (message.error) body.append(h('div.assistant-error', message.error));
+    if (message.stopped && !message.text) body.append(h('div.assistant-muted', 'Réponse interrompue.'));
+
+    return h(`article.assistant-message.is-assistant${isLatest ? '.is-latest' : ''}${writing ? '.is-writing' : ''}`,
+      body,
+      writing ? null : this.renderActions(message, { isLatest, plan }));
+  }
+
+  renderActions(message, { isLatest, plan }) {
+    const button = (iconName, label, run, needsNote = '') => {
+      const el = iconButton(iconName, label, () => run(el), '.assistant-action');
+      if (needsNote) el.dataset.needs = needsNote;
+      return el;
+    };
+    const items = [];
+    if (plan) {
+      items.push(h('button.btn.primary.small', { type: 'button', onClick: () => this.applyStructure(plan) }, 'Créer dans le coffre'));
+    }
+    if (message.text) {
+      items.push(button('copy', 'Copier', (el) => this.copyText(message.text, el)));
+      if (!plan) {
+        items.push(
+          button('plus-square', 'Insérer dans la note', () => this.insertIntoNote(message.text), 'insert'),
+          button('replace', 'Remplacer la note', () => this.replaceInNote(message.text), 'replace'),
+          button('file-plus', 'Créer une nouvelle note', () => this.createNewNote(message.text)),
+        );
+        if (isLatest) {
+          const diff = button('diff', this.diffId === message.id ? 'Voir la réponse' : 'Comparer avec la note', () => {
+            this.diffId = this.diffId === message.id ? '' : message.id;
+            this.renderThread();
+          }, 'diff');
+          diff.classList.toggle('active', this.diffId === message.id);
+          items.push(diff);
+        }
+      }
+    }
+    if (isLatest) items.push(button('refresh', 'Régénérer la réponse', () => this.regenerate()));
+    return h('div.assistant-actions', items);
+  }
+
+  // Note actions follow the note that is open, without repainting the thread.
+  updateMessageActions() {
+    if (!this.thread) return;
+    const noteView = app.workspace?.activeNote;
+    const loaded = !!(noteView && noteView.loaded);
+    const canEdit = loaded && !noteView.project?.readOnly;
+    const hasSelection = !!(this.selection && noteView && this.selection.path === noteView.path && this.selection.text);
+    const exact = hasSelection && this.selection.contentSnapshot === noteView?.content &&
+      typeof this.selection.start === 'number' && typeof this.selection.end === 'number';
+    for (const el of this.thread.querySelectorAll('[data-needs]')) {
+      const need = el.dataset.needs;
+      el.hidden = need === 'diff' ? !loaded : !canEdit;
+      if (need === 'replace') {
+        el.disabled = hasSelection && !exact;
+        el.title = hasSelection ? 'Remplacer la sélection' : 'Remplacer la note';
+        el.setAttribute('aria-label', el.title);
+      }
+    }
+  }
+
+  renderPlanPreview(plan, message) {
     const notes = Array.isArray(plan.notes) ? plan.notes : [];
     const board = plan.board && typeof plan.board === 'object' ? plan.board : null;
     const stickies = Array.isArray(board?.stickies) ? board.stickies : [];
@@ -1021,7 +1087,7 @@ class AssistantPanel {
       h(
         'details.assistant-plan-raw',
         h('summary', 'Voir le JSON brut'),
-        h('pre.assistant-stream-text', this.resultText),
+        h('pre.assistant-stream-text', message.text),
       ),
     );
   }
@@ -1035,43 +1101,19 @@ class AssistantPanel {
     return view.content || '';
   }
 
-  updateFooter() {
-    if (!this.footer) return;
-    const ready = !this.running && !!this.resultText.trim();
-    this.footer.hidden = !ready;
-    if (!ready) return;
-
-    const noteView = app.workspace?.activeNote;
-    const canEditNote = !!(noteView && noteView.loaded && !noteView.project?.readOnly);
-    const hasSelection = !!(this.selection && noteView && this.selection.path === noteView.path && this.selection.text);
-    const isPlan = this.resultAction === 'project-structure' && !!this.resultPlan;
-    const hasExactSelection = hasSelection && this.selection.contentSnapshot === noteView?.content &&
-      typeof this.selection.start === 'number' && typeof this.selection.end === 'number';
-
-    this.btnApplyStructure.hidden = !isPlan;
-    this.btnInsert.hidden = isPlan;
-    this.btnReplace.hidden = isPlan;
-    this.btnCopy.hidden = isPlan;
-    this.moreActions.hidden = isPlan;
-    this.btnInsert.disabled = !canEditNote;
-    this.btnReplace.disabled = !canEditNote;
-    if (hasSelection && !hasExactSelection) this.btnReplace.disabled = true;
-    this.btnReplace.textContent = hasSelection ? 'Remplacer la sélection' : 'Remplacer la note';
-  }
-
   async snapshotBeforeReplace(view) {
     if (view?.dirty) {
       await view.flush();
     }
   }
 
-  async insertIntoNote() {
+  async insertIntoNote(answer) {
     const view = app.workspace?.activeNote;
     if (!view || !view.loaded) return toast('Ouvrez une note pour y insérer la réponse.');
     if (view.project?.readOnly) return toast('Cette note est en lecture seule.', { kind: 'error' });
     try {
       if (view.mode === 'reading') view.setMode(view.editMode || 'live');
-      view.insertText(this.resultText);
+      view.insertText(answer);
       await view.flush();
       toast('Réponse insérée dans la note.');
     } catch (error) {
@@ -1079,7 +1121,7 @@ class AssistantPanel {
     }
   }
 
-  async replaceInNote() {
+  async replaceInNote(answer) {
     const view = app.workspace?.activeNote;
     if (!view || !view.loaded) return toast('Ouvrez une note pour effectuer un remplacement.');
     if (view.project?.readOnly) return toast('Cette note est en lecture seule.', { kind: 'error' });
@@ -1116,7 +1158,7 @@ class AssistantPanel {
           }
           const current = view.content;
           view.active = null;
-          view.setContent(current.slice(0, start) + this.resultText + current.slice(end), { step: true });
+          view.setContent(current.slice(0, start) + answer + current.slice(end), { step: true });
           view.render();
         } else if (source === 'visual') {
           view.setMode('rich');
@@ -1126,29 +1168,29 @@ class AssistantPanel {
             return;
           }
           view.rich.selectOffsets(start, end);
-          view.insertText(this.resultText);
+          view.insertText(answer);
         } else {
           toast('Cette sélection ne peut pas être remplacée avec précision. Sélectionnez le texte directement dans la note.', { kind: 'error' });
           return;
         }
       } else {
         view.active = null;
-        view.setContent(this.resultText, { step: true });
+        view.setContent(answer, { step: true });
         view.render();
       }
 
       await view.flush({ reason: 'ai' });
       this.selection = null;
-      this.updateContextBadge();
-      this.updateFooter();
+      this.updateContext();
+      this.updateMessageActions();
       toast(hasSelection ? 'Sélection remplacée.' : 'Note remplacée.');
     } catch (error) {
       reportError(error);
     }
   }
 
-  async createNewNote() {
-    if (!this.resultText) return;
+  async createNewNote(answer) {
+    if (!answer) return;
     const defaultTitle = `Note IA — ${Meta.formatDate ? Meta.formatDate(new Date(), 'YYYY-MM-DD') : new Date().toISOString().slice(0, 10)}`;
     const title = await promptText({
       title: 'Créer une nouvelle note',
@@ -1161,7 +1203,7 @@ class AssistantPanel {
       const activePath = app.workspace?.activeView?.path || '';
       const created = await api('/api/note', {
         method: 'POST',
-        body: { name: title, content: this.resultText, source: activePath },
+        body: { name: title, content: answer, source: activePath },
       });
       await app.workspace?.waitFor?.(created.path);
       app.workspace?.openPath?.(created.path, { newTab: true });
@@ -1171,18 +1213,17 @@ class AssistantPanel {
     }
   }
 
-  async copyResult() {
-    if (!this.resultText) return;
+  async copyText(answer, button) {
     try {
-      await navigator.clipboard.writeText(this.resultText);
-      toast('Réponse copiée dans le presse-papiers.');
+      await navigator.clipboard.writeText(answer);
+      button.innerHTML = icon('check');
+      setTimeout(() => { button.innerHTML = icon('copy'); }, 1400);
     } catch (error) {
       reportError(error);
     }
   }
 
-  async applyStructure() {
-    const plan = this.resultPlan || parsePlanFromText(this.resultText);
+  async applyStructure(plan) {
     if (!plan) return toast('Le plan JSON généré est invalide.', { kind: 'error' });
 
     const notesCount = Array.isArray(plan.notes) ? plan.notes.length : 0;

@@ -464,9 +464,9 @@ function createOpale(options = {}) {
     },
     'POST /api/pureref/export': async (ctx) => {
       const pureRef = require('./lib/pureref.js');
-      const { elements } = await ctx.json();
+      const body = await readBody(ctx.req, pureRef.EXPORT_LIMIT);
       let bytes;
-      try { bytes = pureRef.encode(elements); }
+      try { bytes = pureRef.encode(pureRef.parseExport(body)); }
       catch (error) { throw new VaultError(error.message); }
       ctx.res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
       ctx.res.end(bytes); return undefined;

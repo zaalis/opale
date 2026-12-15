@@ -146,6 +146,9 @@ test('buildPrompt conserve une conversation récente et borne son historique', (
     })),
   });
   assert.ok(large.length < MAX_HISTORY_CHARS + 1200);
+  // Trop longue, la conversation perd ses plus vieux échanges, jamais les derniers.
+  assert.ok(large.includes(`${MAX_HISTORY_MESSAGES - 1}:XXX`));
+  assert.ok(!large.includes('\n0:XXX'));
 });
 
 test('runAssistant streame les deltas, gère le modèle par défaut, parse project-structure et supporte AbortController', async () => {

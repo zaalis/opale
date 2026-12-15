@@ -159,34 +159,64 @@ export const colorPickerUi = {
     }
   },
 
-  refreshPickerButtons() {
-    const active = !!this._pickerController;
+  /**
+   * Turns the button that started the capture into a red « Annuler » button.
+   * Returns the function that puts it back.
+   */
+  _armCancelButton(button) {
+    if (!button?.isConnected) return () => {};
+    const content = [...button.childNodes];
+    const { title } = button;
+    const label = button.getAttribute('aria-label');
+    button.style.minWidth = `${Math.ceil(button.getBoundingClientRect().width)}px`;
+    button.replaceChildren(h('span', { html: icon('x', 14) }), 'Annuler');
+    button.title = 'Annuler la pipette';
+    button.setAttribute('aria-label', button.title);
+    button.classList.add('is-cancel');
+    return () => {
+      button.replaceChildren(...content);
+      button.title = title;
+      if (label === null) button.removeAttribute('aria-label');
+      else button.setAttribute('aria-label', label);
+      button.classList.remove('is-cancel');
+      button.style.minWidth = '';
+    };
+  },
+
+  /** Where that button sits, as fractions of the viewport, for the native overlay. */
+  _cancelRect(button) {
+    if (!button?.isConnected) return null;
+    const r = button.getBoundingClientRect();
+    const width = window.innerWidth || 1;
+    const height = window.innerHeight || 1;
+    if (!r.width || !r.height || r.bottom <= 0 || r.right <= 0 || r.top >= height || r.left >= width) return null;
+    return { x: r.left / width, y: r.top / height, width: r.width / width, height: r.height / height };
+  },
+
+  _visiblePickButton() {
     for (const entry of [...this._mounted]) {
       if (!entry.el.isConnected) { this._mounted.delete(entry); continue; }
-      const button = entry.pickButton;
-      if (!button) continue;
-      button.replaceChildren(h('span', { html: icon(active ? 'x' : 'locate', 14) }), active ? 'Annuler' : 'Pipette écran');
-      button.title = active ? 'Annuler la pipette (clic droit ou Échap dans la capture native)' : 'Capturer une couleur à l’écran';
-      button.setAttribute('aria-label', button.title);
-      button.classList.toggle('is-cancel', active);
+      if (entry.pickButton) return entry.pickButton;
     }
+    return null;
   },
 
   cancelPick() {
     this._pickerController?.abort();
   },
 
-  async pickFromScreen() {
+  async pickFromScreen(trigger = null) {
     if (this._pickerController) { this.cancelPick(); return null; }
     const controller = new AbortController();
     this._pickerController = controller;
-    this.refreshPickerButtons();
+    const button = trigger || this._visiblePickButton();
+    const restoreButton = this._armCancelButton(button);
     let hex = '';
     try {
       const nativePicker = app.nativeBridge?.isNative && app.nativeBridge?.capabilities?.screenPicker;
       const bridgePicker = typeof app.nativeBridge?.pickScreenColor === 'function' && (nativePicker || typeof window.EyeDropper === 'function');
       if (bridgePicker) {
-        const res = await app.nativeBridge.pickScreenColor({ signal: controller.signal });
+        const res = await app.nativeBridge.pickScreenColor({ signal: controller.signal, cancelRect: this._cancelRect(button) });
         if (!res || res.ok === false || !res.hex) return null;
         hex = res.hex;
       } else if (typeof window.EyeDropper === 'function') {
@@ -211,7 +241,7 @@ export const colorPickerUi = {
       }
     } finally {
       if (this._pickerController === controller) this._pickerController = null;
-      this.refreshPickerButtons();
+      restoreButton();
     }
 
     if (!hex) return null;
@@ -300,7 +330,7 @@ export const colorPickerUi = {
 
     const pickBtn = h('button.btn.small.primary', {
       type: 'button',
-      onClick: () => this._pickerController ? this.cancelPick() : this.pickFromScreen().catch(reportError),
+      onClick: () => this.pickFromScreen(pickBtn).catch(reportError),
     }, h('span', { html: icon('locate', 14) }), 'Pipette écran');
 
     const addWorkingBtn = h('button.btn.small', {
@@ -500,7 +530,6 @@ export const colorPickerUi = {
 
     const handle = { el: root, reload, pickButton: pickBtn };
     this._mounted.add(handle);
-    this.refreshPickerButtons();
     return handle;
   },
 
