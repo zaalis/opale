@@ -73,8 +73,11 @@ test('cookie session needs the X-Opale header for writes', async () => {
 
 test('a stale UI note save cannot be written into a newly opened vault', async () => {
   const before = await (await api('/api/state')).json();
-  const other = path.join(temp, 'Coffre basculé pendant la sauvegarde');
-  fs.mkdirSync(other, { recursive: true });
+  const folder = path.join(temp, 'Coffre basculé pendant la sauvegarde');
+  fs.mkdirSync(folder, { recursive: true });
+  // macOS: the temporary folder is behind a link (/var -> /private/var), and the
+  // server remembers the real path.
+  const other = fs.realpathSync(folder);
   const home = await fetch(`${base}/`);
   const cookie = home.headers.get('set-cookie').split(';')[0];
 
