@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'opale-test-'));
+// Real path: on macOS the temporary folder is behind a link (/var -> /private/var).
+const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'opale-test-')));
 process.env.OPALE_HOME = path.join(temp, 'home');
 const vaultRoot = path.join(temp, 'Coffre');
 fs.mkdirSync(path.join(vaultRoot, 'Projets'), { recursive: true });
@@ -73,11 +74,8 @@ test('cookie session needs the X-Opale header for writes', async () => {
 
 test('a stale UI note save cannot be written into a newly opened vault', async () => {
   const before = await (await api('/api/state')).json();
-  const folder = path.join(temp, 'Coffre basculé pendant la sauvegarde');
-  fs.mkdirSync(folder, { recursive: true });
-  // macOS: the temporary folder is behind a link (/var -> /private/var), and the
-  // server remembers the real path.
-  const other = fs.realpathSync(folder);
+  const other = path.join(temp, 'Coffre basculé pendant la sauvegarde');
+  fs.mkdirSync(other, { recursive: true });
   const home = await fetch(`${base}/`);
   const cookie = home.headers.get('set-cookie').split(';')[0];
 
