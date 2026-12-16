@@ -334,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var pinterestView: WKWebView!
     var pinterestSplit: NSSplitView!
     var origin = ""
+    lazy var bridge = NativeBridge(app: self)
 
     // -------------------------------------------------------------- launch
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -350,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMenus()
         buildWindow()
+        bridge.registerHotKeys()
         NSApp.activate(ignoringOtherApps: true)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -376,6 +378,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationWillTerminate(_ notification: Notification) { server.stop() }
 
+    // Closing Opale also closes its floating windows.
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === window { bridge.closeAll() }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { window.makeKeyAndOrderFront(nil) }
         return true
@@ -387,6 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         configuration.websiteDataStore = WKWebsiteDataStore.default()
         if environment("OPALE_DEVTOOLS") != nil { configuration.preferences.setValue(true, forKey: "developerExtrasEnabled") }
         configuration.userContentController.add(self, name: "opale")
+        configuration.userContentController.add(bridge, name: "opaleBridge")
 
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
@@ -500,12 +508,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     // --------------------------------------------------------- navigation
-    private func isApp(_ url: URL?) -> Bool {
+    func isApp(_ url: URL?) -> Bool {
         guard let url = url, !origin.isEmpty else { return false }
         return url.absoluteString == origin || url.absoluteString.hasPrefix(origin + "/")
     }
 
-    private func openExternally(_ url: URL?) {
+    func openExternally(_ url: URL?) {
         guard let url = url, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return }
         NSWorkspace.shared.open(url)
     }
@@ -576,7 +584,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         panel.beginSheetModal(for: window) { response in completionHandler(response == .OK ? panel.urls : nil) }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { webView.alphaValue = 1 }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.alphaValue = 1
+#if SELFTEST
+        if webView === self.webView { runSelfTest() }
+#endif
+    }
+
+#if SELFTEST
+    /// Only in the build-machine check: runs a script against the real app, then quits.
+    private var selfTested = false
+    private func runSelfTest() {
+        guard !selfTested, let script = environment("OPALE_SELFTEST_JS"), let out = environment("OPALE_SELFTEST_OUT"),
+              let code = try? String(contentsOfFile: script, encoding: .utf8) else { return }
+        selfTested = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { try? "timeout".write(toFile: out, atomically: true, encoding: .utf8); NSApp.terminate(nil) }
+        webView.callAsyncJavaScript(code, arguments: [:], in: nil, in: .page) { result in
+            var report: [String: Any] = [:]
+            switch result {
+            case .success(let value): report["page"] = value
+            case .failure(let error): report["error"] = String(describing: error)
+            }
+            self.bridge.probe(picture: out + ".png") { window in
+                report["window"] = window
+                if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: URL(fileURLWithPath: out))
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+#endif
 
     // A vault that cannot be reached any more: say so instead of leaving a blank window.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -592,6 +630,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     /// Runs one of Opale's commands by id, as the keyboard shortcut would.
     @objc func runCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
+        // ⌘W on a floating window closes that window, not a tab behind it.
+        if id == "tab:close", bridge.isFloating(NSApp.keyWindow) { NSApp.keyWindow?.close(); return }
         webView.evaluateJavaScript("window.opaleRun && window.opaleRun(\(javaScriptString(id)))", completionHandler: nil)
     }
 

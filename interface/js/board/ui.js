@@ -1,8 +1,9 @@
-import { colorsFromImage, copyColors } from '../chromatic.js';
+import { colorsFromImage, copyColors, saveAsPalette, savePaletteButton } from '../chromatic.js';
+import { openPureRefWindow } from '../pureref-window.js';
 import { fontCatalog } from '../typography.js';
 import { importPresentation, isPresentation } from './document-import.js';
 // Moodboard controls. All document edits use the view's transactions.
-import { api, app, downloadFile, fileUrl, h, iconButton, Meta, openModal, promptText, reportError, showMenu, toast } from '../core.js';
+import { api, app, downloadFile, fileUrl, h, icon, iconButton, Meta, openModal, promptText, reportError, showMenu, toast } from '../core.js';
 import { store } from '../store.js';
 import { uploadFile } from '../editing.js';
 import { SHAPES, search as searchShapes, shapeSvg } from './shapes.js';
@@ -19,6 +20,7 @@ function fileDropPosition(at, index, columns) {
   return { x: at.x + (index % columns) * (w + 24), y: at.y + Math.floor(index / columns) * (h + 24) };
 }
 const NAMES = { text: 'Texte', sticky: 'Pense-bête', mdcard: 'Carte Markdown', shape: 'Forme', connector: 'Flèche', stroke: 'Dessin', image: 'Image', note: 'Note du coffre', file: 'Fichier', link: 'Lien', embed: 'Page intégrée', video: 'Vidéo', frame: 'Cadre', grid: 'Grille', code: 'Code', table: 'Tableau', kanban: 'Kanban', mindmap: 'Carte mentale', card: 'Tâche', flipcard: 'Carte recto-verso', usercard: 'Profil', timeline: 'Planning', comment: 'Commentaire', mermaid: 'Mermaid', poll: 'Sondage', wheel: 'Roue', scale: 'Échelle', activity: 'Activité', ui: 'Maquette' };
+const KIND_ICONS = { design: 'design', text: 'board-text', sticky: 'board-sticky', mdcard: 'file', shape: 'board-shape', frame: 'board-frame', grid: 'template', poll: 'tasks', card: 'tasks', comment: 'board-comment', code: 'code', table: 'template', kanban: 'tasks', mindmap: 'graph', timeline: 'calendar', wheel: 'palette', activity: 'zap', ui: 'design', link: 'link', embed: 'globe', note: 'file', image: 'camera', video: 'play', file: 'files', scale: 'sliders', flipcard: 'template', usercard: 'phone', mermaid: 'graph' };
 const svgNS = 'http://www.w3.org/2000/svg';
 const button = (label, run) => h('button.btn.small', { type: 'button', onClick: run }, label);
 function svg(tag, attrs = {}) { const node = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; }
@@ -43,13 +45,16 @@ export class BoardUi {
     this.saveLabel = h('span.board-save', { role: 'status' });
     this.nav = h('div.board-ui.board-zoom', iconButton('collapse', 'Tout afficher', () => view.zoomToFit()), button('−', () => view.zoomBy(0.8)), this.zoomLabel, button('+', () => view.zoomBy(1.25)), this.saveLabel);
     this.inspector = h('div.board-ui.board-inspector', { 'aria-label': 'Propriétés de la sélection', hidden: true });
+    this.toolOptions = h('div.board-ui.board-tool-options', { 'aria-label': 'Options de l’outil' });
+    this.toolOptions.hidden = true;
     this.selection = h('div.board-selection', { hidden: true });
     this.effects = svg('svg', { class: 'board-effects' });
     this.preview = svg('g'); this.effects.append(this.preview);
-    view.overlay.append(this.effects, this.selection, this.toolbar, this.nav, this.inspector);
+    view.overlay.append(this.effects, this.selection, this.toolbar, this.nav, this.inspector, this.toolOptions);
     this.undoButton = iconButton('back', 'Annuler (Ctrl+Z)', () => view.undo());
     this.redoButton = iconButton('forward', 'Rétablir (Ctrl+Y)', () => view.redo());
-    view.actions.append(this.undoButton, this.redoButton, button('Importer', () => this.importDialog()), button('Calques', () => this.layers()), iconButton('more', 'Options du moodboard', (e) => this.options(e)));
+    this.purerefButton = iconButton('float', 'Ouvrir dans une fenêtre de référence flottante', () => openPureRefWindow(this.view.path).catch(reportError));
+    view.actions.append(this.undoButton, this.redoButton, this.purerefButton, button('Importer', () => this.importDialog()), button('Calques', () => this.layers()), iconButton('more', 'Options du moodboard', (e) => this.options(e)));
     this.update();
   }
 
@@ -62,6 +67,46 @@ export class BoardUi {
   updateTools() {
     this.view.design?.updateTools();
     for (const [tool, b] of this.tools) { b.classList.toggle('active', tool === this.view.input.tool); b.setAttribute('aria-pressed', String(tool === this.view.input.tool)); b.disabled = this.view.readOnly && !['select', 'hand'].includes(tool); }
+    this.updateToolOptions();
+  }
+  updateToolOptions() {
+    const input = this.view.input;
+    const tool = input.tool;
+    const visible = !this.view.readOnly && ['pen', 'highlighter', 'eraser'].includes(tool);
+    this.toolOptions.hidden = !visible;
+    this.view.overlay.classList.toggle('has-tool-options', visible);
+    if (!visible || this.toolOptionsTool === tool) return;
+    this.toolOptionsTool = tool;
+    this.toolOptions.replaceChildren(h('strong.board-tool-options-title', tool === 'eraser' ? 'Gomme' : tool === 'highlighter' ? 'Surligneur' : 'Stylo'));
+    const slider = (label, key, min, max, step, value, format = (n) => `${n}`, toOption = (n) => n) => {
+      const output = h('output', format(value));
+      const control = h('input', {
+        type: 'range', min, max, step, value,
+        'aria-label': label,
+        onInput: (event) => {
+          const next = Number(event.target.value);
+          input.options[key] = toOption(next);
+          output.value = format(next);
+          output.textContent = format(next);
+        },
+      });
+      this.toolOptions.append(h('label.board-tool-option', h('span', label), control, output));
+    };
+    const color = (label, key) => {
+      const control = h('input', {
+        type: 'color', value: input.options[key], 'aria-label': label,
+        onInput: (event) => { input.options[key] = event.target.value; },
+      });
+      this.toolOptions.append(h('label.board-tool-option.board-tool-color', h('span', label), control));
+    };
+    if (tool === 'eraser') {
+      slider('Taille', 'eraserSize', 12, 96, 2, Math.round(input.options.eraserSize * 2), (n) => `${n} px`, (n) => n / 2);
+      slider('Dureté', 'eraserHardness', 0, 100, 5, Math.round(input.options.eraserHardness * 100), (n) => `${n} %`, (n) => n / 100);
+    } else {
+      const highlighter = tool === 'highlighter';
+      color('Couleur', highlighter ? 'highlighterColor' : 'penColor');
+      slider('Épaisseur', highlighter ? 'highlighterWidth' : 'penWidth', highlighter ? 8 : 1, highlighter ? 56 : 24, 1, input.options[highlighter ? 'highlighterWidth' : 'penWidth'], (n) => `${n} px`);
+    }
   }
   update() {
     const v = this.view;
@@ -117,7 +162,10 @@ export class BoardUi {
       this.inspector.append(h('label.board-color', 'Surlignage', h('input', { type: 'color', value: el.style.highlight || '#facc15', 'aria-label': 'Surlignage du texte', onChange: e => this.style('highlight', e.target.value) })));
     }
     if (el.kind === 'shape') this.inspector.append(button('Formes', () => this.library('shape')));
-    if (el.kind === 'connector') this.inspector.append(h('select.text-input', { 'aria-label': 'Tracé de la flèche', value: el.style.path, onChange: (e) => this.style('path', e.target.value) }, ['curve', 'straight', 'elbow'].map((path) => h('option', { value: path }, { curve: 'Courbe', straight: 'Droite', elbow: 'Coudée' }[path]))));
+    if (el.kind === 'connector') this.inspector.append(h('select.text-input', { 'aria-label': 'Tracé de la flèche', onChange: (e) => this.style('path', e.target.value) }, ['curve', 'straight', 'elbow'].map((path) => h('option', { value: path, selected: path === el.style.path }, { curve: 'Courbe', straight: 'Droite', elbow: 'Coudée' }[path]))));
+    if (el.kind === 'chromatic') {
+      this.inspector.append(savePaletteButton(el.data.colors, Meta.stem(v.path) || 'Palette moodboard'));
+    }
     this.inspector.append(button('Modifier', () => v.editElement(el)), iconButton('copy', 'Dupliquer', () => v.input.duplicate(v.selected, 32, true)), iconButton('pin', el.locked ? 'Déverrouiller' : 'Verrouiller', () => this.toggleLock()), iconButton('trash', 'Supprimer la sélection', () => v.change(() => v.remove(v.selected.filter((item) => !item.locked).map((item) => item.id)))));
   }
   style(field, value) { const v = this.view; v.change(() => { for (const el of v.selected.filter((el) => !el.locked)) { v.touch(el); el.style[field] = value; Board.normalize(el); } }); }
@@ -172,6 +220,7 @@ export class BoardUi {
     return [
       image && !wheel && { label: 'Ajouter une roue chromatique', disabled: v.readOnly || !editable(image), run: () => this.addChromatic(image) },
       wheel && { label: 'Copier les couleurs (HEX et %)', run: () => copyColors(wheel.data.colors) },
+      wheel && { label: 'Enregistrer comme palette…', icon: 'palette', run: () => saveAsPalette(wheel.data.colors, Meta.stem(v.path) || 'Palette moodboard') },
       bothSelected && !paired && !image.group && !wheel.group && {
         label: 'Verrouiller l’image et la roue ensemble',
         disabled: v.readOnly || !editable(image) || !editable(wheel),
@@ -245,9 +294,14 @@ export class BoardUi {
       else if (category === 'emoji') items = searchEmoji(q).map((s) => ({ label: s.name, text: s.char, item: { kind: 'emoji', data: { char: s.char } } }));
       else if (category === 'sticker') items = searchStickers(q).map((s) => ({ label: s.name, preview: stickerSvg(s.id, 64), item: { kind: 'sticker', data: { sticker: s.id } } }));
       else if (category === 'icon') items = searchIcons(q).map((s) => ({ label: s, preview: iconSvg(s, 48), item: { kind: 'icon', data: { icon: s } } }));
-      else items = Object.keys(Board.KINDS).filter((kind) => !['connector', 'stroke', 'emoji', 'sticker', 'icon', 'shape'].includes(kind)).map((kind) => ({ label: NAMES[kind] || kind, item: { kind } })).filter((s) => s.label.toLowerCase().includes(q.toLowerCase()));
+      else items = Object.keys(Board.KINDS).filter((kind) => !['connector', 'stroke', 'emoji', 'sticker', 'icon', 'shape'].includes(kind)).map((kind) => ({ label: NAMES[kind] || kind, icon: KIND_ICONS[kind] || 'file', item: { kind } })).filter((s) => s.label.toLowerCase().includes(q.toLowerCase()));
       for (const choice of items.slice(0, 200)) {
-        const b = h('button.board-library-item', { type: 'button', title: choice.label, onClick: () => { modal.close(); this.placeFromLibrary(choice.item); } }, choice.preview ? h('span', { html: choice.preview }) : h('span.board-library-symbol', choice.text || '＋'), h('span', choice.label));
+        const visual = choice.preview
+          ? h('span.board-library-preview', { html: choice.preview })
+          : choice.text
+            ? h('span.board-library-symbol', choice.text)
+            : h('span.board-library-icon', { html: icon(choice.icon || KIND_ICONS[choice.item.kind] || 'file', 26) });
+        const b = h('button.board-library-item', { type: 'button', title: choice.label, onClick: () => { modal.close(); this.placeFromLibrary(choice.item); } }, visual, h('span', choice.label));
         results.append(b);
       }
       if (!items.length) results.append(h('p', 'Aucun résultat.'));
@@ -461,7 +515,7 @@ export class BoardUi {
       { label: 'Masquer le texte des pense-bêtes', checked: v.doc.settings.privateMode, run: () => v.setMeta((doc) => { doc.settings.privateMode = !doc.settings.privateMode; }) },
       'separator',
       { label: 'Exporter le moodboard (.canvas)', run: () => download(Meta.baseName(v.path), Board.serialize(v.doc), 'application/json') },
-      { label: 'Exporter vers PureRef (.pur)', run: () => openPureRefExport(v) },
+      { label: 'Exporter vers une scène PureRef (.pur)', run: () => openPureRefExport(v) },
       { label: 'Exporter en PDF (.pdf)', run: () => this.exportVisual('pdf') },
       { label: 'Exporter en PNG (.png)', run: () => this.exportVisual('png') },
       { label: 'Exporter en JPG (.jpg)', run: () => this.exportVisual('jpg') },

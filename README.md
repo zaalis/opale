@@ -83,6 +83,100 @@ dans l'explorateur, `⌘`-clic pour ouvrir dans un nouvel onglet. `⌃` reste au
 (`⌃A`, `⌃E`… dans le texte ; `⌃`-clic = clic droit). La liste complète est dans
 **Réglages → Raccourcis**.
 
+Non repris d'Obsidian : extensions communautaires, Publish, rendu LaTeX, volets côte à côte.
+
+## Captures, exports et documents sur un moodboard
+
+Le bouton **appareil photo** de la barre d’outils ouvre un aperçu avant export.
+Choisissez tout le moodboard ou **Enregistrement personnalisé** pour tracer une
+zone, puis PNG, JPEG, WebP, TIFF, BMP, SVG ou PDF. Les préréglages Full HD, 4K et
+8K définissent le côté le plus long ; les dimensions en pixels, la densité en ppp
+et la compression des formats concernés sont réglables. Les proportions sont
+conservées. **Enregistrer sous…** permet de choisir le fichier de destination ;
+l’application macOS ouvre la boîte de dialogue native.
+
+Déposer un PDF ou une présentation PowerPoint (`.pptx`, `.ppt`) ajoute toutes ses
+pages sous forme d’images sur une seule rangée horizontale, sans retour à la
+ligne. Cela fonctionne également avec **Importer** et avec les fichiers du coffre.
+L’import PowerPoint utilise LibreOffice, à installer sur le Mac qui
+importe ; les destinataires d’un projet partagé reçoivent les images et n’ont pas
+besoin d’Office. Le lecteur PDF est intégré et fonctionne sans service externe.
+
+Les cartes de liens affichent l’icône du site quand elle est disponible ; cliquer
+sur leur titre ou sur leur bouton d’ouverture lance le navigateur. Ces fonctions
+sont communes aux moodboards personnels et partagés. Détails et validations :
+[rapport exports et documents](docs/RAPPORT-EXPORTS-DOCUMENTS-2026-11-16.md).
+
+## Téléphone et tablette
+
+L’icône **téléphone** (barre de gauche, au-dessus de zaalis IDE) → **Connecter un appareil**
+affiche un QR code à scanner depuis le même Wi-Fi. L’icône reste verte tant que le partage
+est actif, jusqu’à **Arrêter le partage** ou la fermeture d’Opale ; l’ancien lien ne marche
+alors plus. Hors de chez soi, installer Tailscale sur les deux appareils et choisir
+« Partout (Tailscale) » sous le QR code. La liaison est en http : à utiliser sur un réseau
+de confiance, pas sur un Wi-Fi public. Code : `lib/phone.js`, `web/gateway.js`,
+`interface/js/phone.js`, `interface/js/remote.js`.
+
+## Synchronisation Google Drive
+
+**Paramètres → Intégrations → Google Drive** garde un coffre identique sur plusieurs
+ordinateurs. Le coffre est rangé dans `Mon Drive › Opale › <nom du coffre>` et reste
+lisible depuis drive.google.com.
+
+Mise en place, une seule fois, dans [console.cloud.google.com](https://console.cloud.google.com) :
+
+1. Créer un projet et activer **Google Drive API**.
+2. **Écran de consentement OAuth** : « Externe », s'ajouter comme utilisateur test, puis
+   **Publier l'application** (en mode « Test », Google coupe l'accès au bout de 7 jours).
+   La portée `drive.file` n'exige pas de validation par Google.
+3. **Identifiants → ID client OAuth → Application de bureau**, télécharger le JSON et
+   l'importer dans Opale. Le même fichier sert sur tous les ordinateurs.
+
+Sur un autre ordinateur, l'écran des coffres propose **Récupérer un coffre depuis Drive**.
+
+Fonctionnement :
+
+- Une synchronisation part quelques secondes après chaque modification, et toutes les
+  30 secondes pour les changements des autres ordinateurs. La barre d'état montre un
+  cercle et un pourcentage pendant les gros transferts, une icône discrète sinon.
+- Chaque fichier est comparé à la dernière version commune (`.opale/sync.json`). Une
+  note modifiée sur deux ordinateurs à des endroits différents est fusionnée ; modifiée
+  aux mêmes lignes, la version locale reste en place et l'autre est enregistrée à côté
+  (`Note (conflit PC-PORTABLE 2026-10-11 14h32).md`), à régler dans la fenêtre des conflits.
+- Supprimer d'un côté envoie à la corbeille de l'autre (`.trash` ou corbeille de Drive),
+  sauf si le fichier y a été modifié entre-temps. Une suppression massive, ou un dossier
+  Drive disparu, suspend la synchronisation jusqu'à confirmation.
+- Un renommage est un déplacement dans Drive (l'historique des versions de Drive suit).
+- `.opale` et `.trash` ne quittent jamais l'ordinateur. Le compte Google est enregistré
+  dans `~/Library/Application Support/Opale/google.json`.
+
+## Projets partagés
+
+La section **Projets partagés** (barre de gauche, sous les notes) réunit des notes et
+des moodboards modifiables à plusieurs, en direct. Chaque membre garde une copie
+complète sur son ordinateur ; le dossier du projet dans Drive sert de mémoire commune.
+Il n'y a pas de serveur Opale : les ordinateurs se trouvent grâce à Drive puis se
+parlent directement. Détails : [docs/PROJETS-PARTAGES.md](docs/PROJETS-PARTAGES.md).
+
+- **Créer** (bouton +) : crée `Mon Drive › Opale › Projets partagés › <nom>` et une
+  première note. **Inviter** (Membres et permissions) : adresse du compte Google et rôle
+  (Administrateur, Éditeur, Lecteur) ; Drive partage le dossier, Opale donne un code.
+  **Rejoindre** : le projet apparaît dans la liste des projets partagés avec vous, ou
+  avec le code.
+- Point de couleur à côté du projet : vert = tout est sur Drive, orange clignotant =
+  envoi en cours, jaune = modifications seulement sur cet ordinateur, rouge = erreur.
+  **État de la synchronisation** détaille les quatre états (cet ordinateur, participants
+  connectés, Drive, en attente).
+- Curseurs, sélections, déplacements en cours et « Suivre cette personne » (clic sur
+  un visage, Échap pour arrêter) ne passent qu'entre ordinateurs, jamais par Drive.
+
+**Mise en place Google** : en plus de `drive.file`, l'écran de consentement OAuth doit
+déclarer la portée `https://www.googleapis.com/auth/drive`, seule à permettre d'ouvrir
+un dossier partagé par quelqu'un d'autre. Elle est demandée à part, au premier usage
+des projets partagés. Google la classe « restreinte » : tant que l'application n'est
+pas vérifiée, l'écran de connexion affiche un avertissement et les comptes doivent être
+ajoutés comme utilisateurs test (100 au plus).
+
 ## Connexion à zaalis IDE
 
 Tant qu'Opale tourne, il publie son adresse dans

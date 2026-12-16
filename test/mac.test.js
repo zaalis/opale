@@ -64,3 +64,11 @@ test("exact link spelling resolves two files with different case", () => {
 test("this edition compares paths without case, as macOS does", { skip: process.platform === "linux" }, () => {
   assert.equal(platform.pathKey("/Users/Notes"), platform.pathKey("/users/notes"));
 });
+
+test("the Mac shell answers every message the interface can send", () => {
+  const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+  const sent = [...read("interface/js/native-bridge.js").matchAll(/request\('([a-z]+:[A-Za-z]+)'/g)].map((m) => m[1]);
+  assert.ok(sent.length > 10);
+  const shell = read("native/Bridge.swift");
+  for (const type of new Set(sent)) assert.ok(shell.includes(`case "${type}"`), `${type} is not handled`);
+});

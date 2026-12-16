@@ -3,6 +3,7 @@
 import { api, app, bus, debounce, h, highlighted, icon, iconButton, Markdown, Meta, reportError, showMenu } from './core.js';
 import { store } from './store.js';
 import { GraphView } from './graph.js';
+import { universalSearchUi } from './universal-search.js';
 
 function fileRow(path, options = {}) {
   return h(`div.result-file${options.unresolved ? '.unresolved' : ''}`, {
@@ -38,52 +39,18 @@ export const panels = {
     bus.on('note-content', (view) => { if (view === app.workspace.activeView) refreshRight(); });
     // A note finishes loading after its tab became active.
     bus.on('note-rendered', (view) => { if (view === app.workspace.activeView) refreshRight(); });
-    bus.on('index', () => { refreshRight(); this.renderTags(); this.renderBookmarks(); if (this.searchInput.value.trim() && app.layout.visible('left', 'search')) this.runSearch(); });
+    bus.on('index', () => { refreshRight(); this.renderTags(); this.renderBookmarks(); });
     bus.on('layout', () => { this.refreshRight(); if (app.layout.visible('left', 'tags')) this.renderTags(); });
   },
 
   // ---------------------------------------------------------------- search
   buildSearch() {
-    this.searchInput = h('input.text-input', { type: 'search', placeholder: 'Rechercher dans le coffre…', spellcheck: false, 'aria-label': 'Rechercher dans le coffre' });
-    this.searchInfo = h('div.panel-info');
-    this.searchResults = h('div.panel-scroll');
-    this.runSearch = debounce(() => this.search(), 180);
-    this.searchInput.addEventListener('input', () => this.runSearch());
-    this.searchInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { this.runSearch.cancel(); this.search(); } });
-    this.left.search.append(h('div.panel-toolbar.search-bar', this.searchInput), this.searchInfo, this.searchResults);
-    this.searchHelp();
+    universalSearchUi.init(this.left.search);
   },
 
-  searchHelp() {
-    const row = (code, text) => h('div.help-row', { role: 'button', tabIndex: 0, onClick: () => { this.searchInput.value = code.replace('…', ''); this.searchInput.focus(); this.runSearch(); } }, h('code', code), h('span', text));
-    this.searchInfo.textContent = '';
-    this.searchResults.replaceChildren(h('div.search-help',
-      h('div.help-title', 'Options de recherche'),
-      row('"phrase exacte"', 'la phrase telle quelle'), row('mot -exclu', 'sans le second mot'), row('a OR b', 'l’un ou l’autre'),
-      row('tag:#…', 'notes avec l’étiquette'), row('file:…', 'dans le nom du fichier'), row('path:…', 'dans le chemin'), row('/regex/', 'expression régulière')));
-  },
-
-  async search() {
-    const query = this.searchInput.value.trim();
-    if (!query) return this.searchHelp();
-    const ticket = (this.searchTicket = (this.searchTicket || 0) + 1);
-    let found;
-    try { found = await api(`/api/search?q=${encodeURIComponent(query)}&limit=200`); } catch (error) { this.searchInfo.textContent = error.message; return undefined; }
-    if (ticket !== this.searchTicket) return undefined;
-    this.searchInfo.textContent = found.total ? `${found.total} note${found.total > 1 ? 's' : ''}${found.total > found.results.length ? ` (${found.results.length} affichées)` : ''}` : 'Aucun résultat';
-    this.searchResults.replaceChildren(...found.results.map((result) => h('div.result-group',
-      fileRow(result.path, { count: result.count || undefined, onOpen: (newTab) => app.workspace.openPath(result.path, { newTab, line: result.matches[0] ? result.matches[0].line : undefined }) }),
-      ...result.matches.map((match) => matchLine(result.path, match)))));
-    return undefined;
-  },
-
-  searchFor(query) {
+  searchFor(query = '') {
     app.layout.show('left', 'search');
-    this.searchInput.value = query;
-    this.searchInput.focus();
-    this.searchInput.select();
-    this.runSearch.cancel();
-    if (query) this.search(); else this.searchHelp();
+    universalSearchUi.searchFor(query);
   },
 
   // ------------------------------------------------------------- bookmarks
@@ -152,6 +119,7 @@ export const panels = {
   refreshRight() {
     const view = app.workspace.activeNote;
     const tab = app.layout.current('right');
+    if (!['backlinks', 'outgoing', 'outline', 'graph'].includes(tab)) return;
     if (!app.layout.visible('right', tab)) return;
     if (tab === 'graph') return this.renderLocalGraph(view);
     const target = this.right[tab].querySelector('.panel-scroll');

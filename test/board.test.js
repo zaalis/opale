@@ -174,6 +174,37 @@ test('drawing: smoothing, outline and fitting a stroke to its box', () => {
   assert.ok(el.data.points.every(([x, y]) => x >= 0 && y >= 0 && x <= el.w && y <= el.h));
 });
 
+test('Shift drawing snaps a precise line to horizontal, vertical and 15-degree angles', () => {
+  const start = { x: 10, y: 20 };
+  for (const [end, degrees] of [
+    [{ x: 100, y: 21 }, 0],
+    [{ x: 11, y: 120 }, 90],
+    [{ x: 100, y: 110 }, 45],
+    [{ x: 100, y: 77.74 }, 30],
+  ]) {
+    const snapped = Board.snapLinePoint(start, end, 15);
+    const angle = Math.atan2(snapped.y - start.y, snapped.x - start.x) * 180 / Math.PI;
+    assert.ok(Math.abs(angle - degrees) < 0.01, `snaps to ${degrees} degrees`);
+    assert.equal(Math.hypot(snapped.x - start.x, snapped.y - start.y), Math.hypot(end.x - start.x, end.y - start.y));
+  }
+});
+
+test('eraser cuts a touched part of a long stroke and leaves untouched fragments', () => {
+  const original = [[0, 0, 0.5], [100, 0, 0.5]];
+  const pieces = Board.eraseStroke(original, [{ x: 50, y: 0 }], 8, 1, 4);
+  assert.equal(pieces.length, 2);
+  assert.ok(pieces[0].points.at(-1)[0] < 50);
+  assert.ok(pieces[1].points[0][0] > 50);
+  assert.deepEqual(original, [[0, 0, 0.5], [100, 0, 0.5]], 'does not mutate the source stroke');
+  assert.equal(Board.eraseStroke(original, [{ x: 50, y: 40 }], 8, 1, 4), null, 'misses do not create an edit');
+});
+
+test('eraser hardness keeps a soft translucent edge when set below 100 percent', () => {
+  const pieces = Board.eraseStroke([[0, 0, 0.5], [100, 0, 0.5]], [{ x: 50, y: 0 }], 8, 0.25, 4);
+  assert.equal(pieces.length, 2);
+  assert.ok(pieces.some((piece) => piece.opacity < 0.99));
+});
+
 test('bulk add splits lines and bullets, the plan export lists tasks', () => {
   assert.deepEqual(Board.bulkLines('- un\n* deux\n\n3. trois\n  quatre  '), ['un', 'deux', 'trois', 'quatre']);
   const doc = Board.emptyDoc();

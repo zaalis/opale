@@ -45,7 +45,8 @@ echo "==> Compiling the window (Swift)"
 SLICES=()
 for arch in "${ARCHS[@]}"; do
   out="dist/.Opale-$arch"
-  swiftc -O -swift-version 5 -target "$arch-apple-macos$MIN" native/main.swift -o "$out"
+  # OPALE_SWIFT_FLAGS="-D SELFTEST" is for the build machine's own check only.
+  swiftc -O -swift-version 5 ${OPALE_SWIFT_FLAGS:-} -target "$arch-apple-macos$MIN" native/main.swift native/Bridge.swift -o "$out"
   SLICES+=("$out")
 done
 if [ "${#SLICES[@]}" -gt 1 ]; then lipo -create "${SLICES[@]}" -output "$MACOS/Opale"; else cp "${SLICES[0]}" "$MACOS/Opale"; fi

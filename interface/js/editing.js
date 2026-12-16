@@ -346,7 +346,7 @@ function suggestKey(event) {
 }
 
 // ------------------------------------------------------------------ attach
-const HOTKEYS = { b: 'bold', i: 'italic', k: 'link', l: 'task' };
+const HOTKEYS = { b: 'bold', i: 'italic', l: 'task' };
 
 export function attachEditing(textarea, notePath) {
   textarea.dataset.notePath = notePath || '';
@@ -358,6 +358,7 @@ export function attachEditing(textarea, notePath) {
     if (shortcut) {
       const key = event.key.toLowerCase();
       if (!event.shiftKey && HOTKEYS[key]) { event.preventDefault(); FORMATS[HOTKEYS[key]](textarea); return; }
+      if (event.shiftKey && key === 'k') { event.preventDefault(); FORMATS.link(textarea); return; }
       if (event.shiftKey && key === 'x') { event.preventDefault(); FORMATS.strike(textarea); return; }
       if (event.shiftKey && key === 'h') { event.preventDefault(); FORMATS.highlight(textarea); return; }
       if (key === ']') { event.preventDefault(); FORMATS.indent(textarea); return; }

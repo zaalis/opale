@@ -1,9 +1,7 @@
 name: Build macOS
 on:
   push:
-    branches: [macOS]
-    paths:
-      - '.github/workflows/build-macos.yml'
+    branches: [macOS, Opale-macOS-beta]
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +24,28 @@ jobs:
         run: df -h
       - name: Build universal application and DMG
         run: bash native/build.sh --universal --dmg
-      - name: Archive application
+      - name: Run the tests
+        run: npm test
+      - name: Check the window shell inside the real app
+        timeout-minutes: 8
+        run: |
+          ditto dist/Opale.app "$RUNNER_TEMP/release.app"
+          OPALE_SWIFT_FLAGS="-D SELFTEST" bash native/build.sh
+          OPALE_HOME="$RUNNER_TEMP/home" OPALE_SELFTEST_JS="$PWD/scripts/selftest-macos.js" OPALE_SELFTEST_OUT="$RUNNER_TEMP/selftest.json" \
+            dist/Opale.app/Contents/MacOS/Opale &
+          app=$!
+          for i in $(seq 1 180); do [ -f "$RUNNER_TEMP/selftest.json" ] && break; sleep 1; done
+          sleep 3; kill $app 2>/dev/null || true
+          cat "$RUNNER_TEMP/selftest.json"
+          cp "$RUNNER_TEMP/selftest.json.png" dist/fenetre-flottante.png || true
+          # Put the release build (without the check) back.
+          rm -rf dist/Opale.app && ditto "$RUNNER_TEMP/release.app" dist/Opale.app
+          node -e '
+            const report = require(process.argv[1]);
+            const bad = Object.entries(report.page || {}).filter(([, v]) => v !== "ok");
+            const zones = report.window && report.window.zones;
+            if (report.error || !zones || bad.length || !report.window.page || zones.top !== "move" || zones.content !== "content" || zones.bottom !== "bottom") process.exit(1);
+          ' "$RUNNER_TEMP/selftest.json"
         run: ditto -c -k --sequesterRsrc --keepParent dist/Opale.app dist/Opale-macOS-universal.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -34,5 +53,6 @@ jobs:
           path: |
             dist/*.dmg
             dist/Opale-macOS-universal.zip
+            dist/fenetre-flottante.png
           if-no-files-found: error
           retention-days: 7

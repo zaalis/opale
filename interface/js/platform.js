@@ -27,6 +27,8 @@ export function keyLabel(combo) {
   key = SYMBOLS[key] || key;
   if (!isMac) return [...parts, key].join('+');
   const has = (name) => parts.includes(name);
+  // The system-wide shortcuts are ⌃⌥N, ⌃⌥T, ⌃⌥C and ⌃⌥D.
+  if (parts.length === 2 && has('Ctrl') && has('Alt') && /^[NTCD]$/.test(key)) return `⌃⌥${key}`;
   return `${has('Control') ? '⌃' : ''}${has('Alt') ? '⌥' : ''}${has('Maj') ? '⇧' : ''}${has('Ctrl') ? '⌘' : ''}${key}`;
 }
 
@@ -73,3 +75,35 @@ export function pickFolderInShell() {
 }
 
 document.documentElement.classList.add(`os-${PLATFORM}`);
+
+// The labels of the interface (tooltips, menu and palette hints, toasts) are
+// written "Ctrl+N": show them the Mac way, never inside notes or moodboards.
+const LABELS = 'kbd, button, .menu-hint, .setting-hint, .panel-empty, .toast-text, .guide-card-text, .pureref-unlock-badge';
+const CONTENT = '.markdown, [contenteditable="true"], textarea, .board-world';
+export function localizeShortcuts(root) {
+  const fix = (element) => {
+    if (element.closest(CONTENT)) return;
+    if (element.title) { const title = keys(element.title); if (title !== element.title) element.title = title; }
+    if (!element.matches(LABELS)) return;
+    for (const node of [element, ...element.querySelectorAll('*')]) {
+      for (const text of node.childNodes) {
+        if (text.nodeType !== 3) continue;
+        const next = keys(text.data);
+        if (next !== text.data) text.data = next;
+      }
+    }
+  };
+  if (root.nodeType !== 1) return;
+  fix(root);
+  for (const element of root.querySelectorAll(`[title], ${LABELS}`)) fix(element);
+}
+
+if (isMac && typeof MutationObserver === 'function' && document.body) {
+  new MutationObserver((changes) => {
+    for (const change of changes) {
+      if (change.type === 'attributes') localizeShortcuts(change.target);
+      else for (const node of change.addedNodes) localizeShortcuts(node.nodeType === 1 ? node : change.target);
+    }
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['title'] });
+  localizeShortcuts(document.body);
+}

@@ -362,10 +362,9 @@ export class SharedNoteView extends NoteView {
     const rect = event.currentTarget.getBoundingClientRect();
     const locked = !this.project || this.project.readOnly;
     showMenu(rect.right - 220, rect.bottom + 4, [
-      { label: 'Édition enrichie', checked: this.mode === 'rich', run: () => this.setMode('rich'), disabled: locked },
+      { label: 'Édition', checked: this.mode === 'rich', run: () => this.setMode('rich'), disabled: locked },
       { label: 'Aperçu en direct', checked: this.mode === 'live', run: () => this.setMode('live'), disabled: locked },
       { label: 'Mode source', checked: this.mode === 'source', run: () => this.setMode('source'), disabled: locked },
-      { label: 'Mode lecture', checked: this.mode === 'reading', run: () => this.setMode('reading'), hint: 'Ctrl+E' },
       'separator',
       ...noteDocumentActions(this),
       'separator',

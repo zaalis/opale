@@ -22,7 +22,7 @@ export class Input {
   constructor(view) {
     this.view = view;
     this.tool = 'select';
-    this.options = { shape: 'rect', sticky: Board.STICKY_COLORS[0], frame: null, penColor: '#1f2937', penWidth: 4, highlighterColor: '#facc15', highlighterWidth: 18, connectorPath: 'curve', connectorEnd: 'arrow', eraserSize: 14 };
+    this.options = { shape: 'rect', sticky: Board.STICKY_COLORS[0], frame: null, penColor: '#1f2937', penWidth: 4, highlighterColor: '#facc15', highlighterWidth: 18, connectorPath: 'curve', connectorEnd: 'arrow', eraserSize: 14, eraserHardness: 0.82 };
     this.space = false;
     this.clipboard = null;
     const stage = view.stage;
@@ -43,6 +43,7 @@ export class Input {
       [window, 'blur', () => { this.space = false; this.stop && this.stop(); view.ui.clearTransient(); }],
     ];
     for (const [target, type, fn, options] of this.handlers) target.addEventListener(type, fn, options);
+    this.cursor();
   }
   destroy() { this.cancelCapture(); this.clearPlacementPreview(); for (const [target, type, fn, options] of this.handlers) target.removeEventListener(type, fn, options); if (this.stop) this.stop(); this.view.ui.clearTransient(); }
 
@@ -231,9 +232,10 @@ export class Input {
     const begin = (duplicate) => {
       let moving = view.selected.filter((el) => !el.locked && !view.layer(el.layer).locked);
       if (duplicate) moving = this.duplicate(moving, 0, false);
-      // A frame carries what lies inside it.
+      // On a moodboard a frame moves alone: laid over images or text, it never
+      // picks them up. Only a mockup screen (Design) takes its content with it.
       const ids = new Set(moving.map((el) => el.id));
-      for (const frame of moving.filter((el) => el.kind === 'frame' || el.kind === 'grid')) {
+      for (const frame of view.prototype ? moving.filter((el) => el.kind === 'frame') : []) {
         const box = Board.bounds(frame);
         for (const el of view.doc.elements) {
           if (ids.has(el.id) || el.locked || view.layer(el.layer).locked || el.kind === 'connector') continue;
@@ -246,7 +248,10 @@ export class Input {
       items = moving.map((el) => { view.history.capture(el); return { el, x: el.x, y: el.y, from: el.from && { ...el.from }, to: el.to && { ...el.to } }; });
       const box = Board.union(moving.filter((el) => el.kind !== 'connector').map((el) => Board.bounds(el, view.lookup)));
       this.moveBox = box;
-      this.snapTargets = view.doc.elements.filter((el) => !ids.has(el.id) && el.kind !== 'connector' && el.kind !== 'stroke' && !view.layer(el.layer).visible === false).map((el) => Board.bounds(el, view.lookup));
+      // A frame dragged over content lines up with other frames only, so it does
+      // not catch on every image and line of text underneath.
+      const onlyFrames = !view.prototype && moving.length > 0 && moving.every((el) => el.kind === 'frame');
+      this.snapTargets = view.doc.elements.filter((el) => !ids.has(el.id) && el.kind !== 'connector' && el.kind !== 'stroke' && view.layer(el.layer).visible !== false && (!onlyFrames || el.kind === 'frame' || el.kind === 'grid')).map((el) => Board.bounds(el, view.lookup));
       view.stage.classList.add('is-moving');
     };
     this.track(event, (e) => {
@@ -596,8 +601,8 @@ export class Input {
     }, { edgePan: true });
   }
 
-  // Hand-drawn lines: every pointer sample (pen pressure included) is kept,
-  // drawn live, then smoothed into a stroke element.
+  // Hand-drawn lines keep pen pressure. Holding Shift locks the endpoint to a
+  // 15-degree angle and skips smoothing so the saved segment stays exact.
   draw(event) {
     const view = this.view; const highlighter = this.tool === 'highlighter';
     const color = highlighter ? this.options.highlighterColor : this.options.penColor;
@@ -605,17 +610,24 @@ export class Input {
     const pressure = (e) => (e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5);
     const points = [[...Object.values(view.toWorld(event.clientX, event.clientY)), pressure(event)]];
     const live = view.ui.liveStroke(color, width, highlighter);
-    const redraw = () => live.update(Board.strokeOutline(points, width));
+    let last = points[0];
+    const renderPoints = (locked = false) => {
+      if (locked) {
+        const snapped = Board.snapLinePoint({ x: points[0][0], y: points[0][1] }, { x: last[0], y: last[1] }, 15);
+        return [points[0], [snapped.x, snapped.y, last[2]]];
+      }
+      return Board.smoothPoints(points, 1.2 / view.camera.k);
+    };
+    const redraw = (locked = false) => live.update(Board.strokeOutline(locked ? renderPoints(true) : points, width));
     redraw();
     this.track(event, (e) => {
       const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-      for (const sample of samples.length ? samples : [e]) { const p = view.toWorld(sample.clientX, sample.clientY); points.push([p.x, p.y, pressure(sample)]); }
-      if (e.shiftKey && points.length > 2) points.splice(1, points.length - 2);
-      redraw();
+      for (const sample of samples.length ? samples : [e]) { const p = view.toWorld(sample.clientX, sample.clientY); last = [p.x, p.y, pressure(sample)]; points.push(last); }
+      redraw(e.shiftKey);
     }, (e, moved, cancelled) => {
       live.remove();
       if (cancelled || !points.length) return;
-      const smooth = Board.smoothPoints(points, 1.2 / view.camera.k);
+      const smooth = renderPoints(e.shiftKey);
       view.change(() => {
         const el = Board.fitStroke(Board.create('stroke', { style: { color, width, tool: highlighter ? 'highlighter' : 'pen' }, data: { points: smooth } }));
         view.add(el);
@@ -623,24 +635,51 @@ export class Input {
     }, { threshold: 0 });
   }
 
-  // The eraser removes whole drawings it passes over.
+  // Remove only the part under the eraser. Untouched pieces keep their color,
+  // pressure and undo history; softer edges fade instead of vanishing at once.
   erase(event) {
-    const view = this.view; const erased = new Set();
+    const view = this.view;
+    const path = [];
+    const addSample = (sample) => {
+      const p = view.toWorld(sample.clientX, sample.clientY);
+      const last = path[path.length - 1];
+      if (!last || Math.hypot(last.x - p.x, last.y - p.y) >= 1 / view.camera.k) path.push(p);
+    };
+    addSample(event);
     const at = (e) => {
-      const p = view.toWorld(e.clientX, e.clientY); const r = this.options.eraserSize / view.camera.k;
-      for (const el of view.doc.elements) {
-        if (el.kind !== 'stroke' || erased.has(el.id) || el.locked || !this.selectable(el)) continue;
-        if (!Board.intersects({ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 }, Board.bounds(el))) continue;
-        const local = el.data.points.map(([x, y]) => ({ x: el.x + x, y: el.y + y }));
-        if (Board.distanceToPolyline(p, local) <= r + el.style.width / 2) { erased.add(el.id); const node = view.nodeOf(el.id); if (node) node.classList.add('is-erasing'); }
-      }
+      const samples = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const sample of samples.length ? samples : [e]) addSample(sample);
       view.ui.showEraser(e);
     };
-    at(event);
+    view.ui.showEraser(event);
     this.track(event, at, (e, moved, cancelled) => {
       view.ui.showEraser(null);
-      for (const id of erased) { const node = view.nodeOf(id); if (node) node.classList.remove('is-erasing'); }
-      if (!cancelled && erased.size) view.change(() => view.remove([...erased]));
+      if (cancelled || !path.length) return;
+      const radius = this.options.eraserSize / view.camera.k;
+      const hardness = this.options.eraserHardness;
+      const replacements = [];
+      for (const el of view.doc.elements) {
+        if (el.kind !== 'stroke' || el.locked || !this.selectable(el)) continue;
+        const points = el.data.points.map(([x, y, pressure]) => [el.x + x, el.y + y, pressure]);
+        const result = Board.eraseStroke(points, path, radius, hardness, el.style.width || 4);
+        if (result !== null) replacements.push({ el, index: view.doc.elements.indexOf(el), pieces: result });
+      }
+      if (!replacements.length) return;
+      replacements.sort((a, b) => b.index - a.index);
+      view.change(() => {
+        for (const { el, index, pieces } of replacements) {
+          view.remove([el.id]);
+          pieces.forEach((piece, i) => {
+            const opacity = Math.max(0, Math.min(1, Number(el.style.opacity ?? 1) * piece.opacity));
+            const style = { ...Board.clone(el.style), opacity };
+            const fragment = Board.fitStroke(Board.create('stroke', {
+              style,
+              data: { points: piece.points.map(([x, y, pressure]) => [x, y, pressure]) },
+            }));
+            view.add(fragment, index + i);
+          });
+        }
+      }, 'erase');
     }, { threshold: 0 });
   }
 
@@ -805,6 +844,7 @@ export class Input {
   keydown(event) {
     if (this.captureRequest && this.active) { if (event.key === 'Escape') { event.preventDefault(); this.stop?.(); this.cancelCapture(); } return; }
     if (!this.ownsKeys() || event.defaultPrevented || event.isComposing) return;
+    if (event.ctrlKey && event.altKey) return;
     const view = this.view;
     const ctrl = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
@@ -821,7 +861,8 @@ export class Input {
     if (ctrl && (key === ']' || key === '[')) { handled(); view.ui.order(key === ']' ? (event.shiftKey ? 'front' : 'up') : (event.shiftKey ? 'back' : 'down')); return; }
     if (ctrl && (key === '=' || key === '+')) { handled(); view.zoomBy(1.25); return; }
     if (ctrl && key === '-') { handled(); view.zoomBy(0.8); return; }
-    if (ctrl && key === '0') { handled(); view.zoomAt(view.stageRect().left + view.stageRect().width / 2, view.stageRect().top + view.stageRect().height / 2, 1, true); return; }
+    if (ctrl && (key === '0' || event.code === 'Digit0')) { handled(); view.zoomAt(view.stageRect().left + view.stageRect().width / 2, view.stageRect().top + view.stageRect().height / 2, 1, true); return; }
+    if (ctrl && (key === '1' || event.code === 'Digit1')) { handled(); view.zoomToFit(); return; }
     if (ctrl || event.altKey) return;
     if (event.shiftKey && key === '!' || (event.shiftKey && event.code === 'Digit1')) { handled(); view.zoomToFit(); return; }
     if (event.shiftKey && (event.code === 'Digit2')) { handled(); view.zoomToSelection(); return; }

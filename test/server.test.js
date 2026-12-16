@@ -61,11 +61,42 @@ test('cookie session needs the X-Opale header for writes', async () => {
   assert.equal(home.status, 200);
   const cookie = home.headers.get('set-cookie').split(';')[0];
   assert.match(home.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
-  assert.equal((await fetch(`${base}/api/state`, { headers: { cookie } })).status, 200);
+  const stateResponse = await fetch(`${base}/api/state`, { headers: { cookie } });
+  assert.equal(stateResponse.status, 200);
+  const { vaultSessionId } = await stateResponse.json();
   const body = JSON.stringify({ path: 'x.md', content: 'x' });
   assert.equal((await fetch(`${base}/api/note`, { method: 'PUT', headers: { cookie, 'Content-Type': 'application/json' }, body })).status, 403);
-  assert.equal((await fetch(`${base}/api/note`, { method: 'PUT', headers: { cookie, 'Content-Type': 'application/json', 'X-Opale': '1' }, body })).status, 200);
+  const writeBody = JSON.stringify({ path: 'x.md', content: 'x', vaultSessionId });
+  assert.equal((await fetch(`${base}/api/note`, { method: 'PUT', headers: { cookie, 'Content-Type': 'application/json', 'X-Opale': '1' }, body: writeBody })).status, 200);
   assert.equal((await api('/api/delete', { method: 'POST', body: JSON.stringify({ path: 'x.md', permanent: true }) })).status, 200);
+});
+
+test('a stale UI note save cannot be written into a newly opened vault', async () => {
+  const before = await (await api('/api/state')).json();
+  const other = path.join(temp, 'Coffre basculé pendant la sauvegarde');
+  fs.mkdirSync(other, { recursive: true });
+  const home = await fetch(`${base}/`);
+  const cookie = home.headers.get('set-cookie').split(';')[0];
+
+  try {
+    const opened = await (await api('/api/vault/open', {
+      method: 'POST',
+      body: JSON.stringify({ path: other }),
+    })).json();
+    assert.notEqual(opened.vaultSessionId, before.vaultSessionId);
+
+    const stale = await fetch(`${base}/api/note`, {
+      method: 'PUT',
+      headers: { Cookie: cookie, 'X-Opale': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'Note.md', content: 'contenu de l’ancien coffre', vaultSessionId: before.vaultSessionId }),
+    });
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).code, 'vault-changed');
+    assert.equal(fs.existsSync(path.join(other, 'Note.md')), false);
+  } finally {
+    await api('/api/vault/open', { method: 'POST', body: JSON.stringify({ path: vaultRoot }) });
+    await api('/api/vault/forget', { method: 'POST', body: JSON.stringify({ path: other }) });
+  }
 });
 
 test('index exposes notes with their metadata and hides dot folders', async () => {

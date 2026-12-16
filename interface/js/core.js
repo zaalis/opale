@@ -10,6 +10,7 @@ export const app = { settings: {}, vault: null, bookmarks: [], agent: {} };
 // ------------------------------------------------------------------- icons
 const ICONS = {
   play: '<path d="m8 4 12 8-12 8Z"/>',
+  phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/>',
   layers: '<path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
@@ -91,6 +92,36 @@ const ICONS = {
   share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.2 10.8 7.6-4.1M8.2 13.2l7.6 4.1"/>',
   login: '<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="m10 16 4-4-4-4M14 12H4"/>',
   alert: '<path d="M10.3 4 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/>',
+  sticky: '<path d="M15 3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h8l7-7V6a3 3 0 0 0-3-3Z"/><path d="M14 21v-5a2 2 0 0 1 2-2h5"/>',
+  float: '<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="11" y="7" width="7" height="6" rx="1"/>',
+  detach: '<rect x="4" y="7" width="13" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>',
+  'split-h': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  'split-v': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
+  'split-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  'split-down': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
+  dashboard: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/>',
+  workspace: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h4"/>',
+  eyedropper: '<path d="m19 5-4 4m2-6 4 4-2 2-4-4Z"/><path d="M14 6 5 15l-2 6 6-2 9-9"/>',
+  pipette: '<path d="m19 5-4 4m2-6 4 4-2 2-4-4Z"/><path d="M14 6 5 15l-2 6 6-2 9-9"/>',
+  inbox: '<path d="M4 4h16l2 10v6H2v-6Z"/><path d="M2 14h6l2 3h4l2-3h6"/>',
+  zap: '<path d="M13 2 4 14h7l-1 8 10-12h-7Z"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.7-2.4 2.2-2.4 3.7M12 17.5h.01"/>',
+  palette: '<path d="M12 3a9 9 0 0 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 21 10.8C21 6.4 17 3 12 3Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="11" cy="7.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  unlock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.6-1.5"/>',
+  sliders: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
+  'plus-square': '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>',
+  bot: '<rect x="4" y="7" width="16" height="13" rx="3"/><path d="M12 3v4M9 13h.01M15 13h.01M9 17h6"/>',
+  tasks: '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m4.5 8 1.2 1.2L8 6.8M13 8h8M3 16h6M13 16h8"/>',
+  drag: '<circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/>',
+  'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
+  compose: '<path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="M18.4 3.6a2 2 0 0 1 2.8 2.8L12.5 15l-3.8 1 1-3.8Z"/>',
+  replace: '<path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/>',
+  diff: '<path d="M12 4v10M7 9h10M7 20h10"/>',
 };
 export function icon(name, size = 18) {
   return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -150,7 +181,10 @@ export async function api(route, options = {}) {
   const { method = 'GET', body, raw, keepalive } = options;
   const headers = { 'X-Opale': '1' };
   if (body !== undefined && !raw) headers['Content-Type'] = 'application/json';
-  const response = await fetch(route, { method, headers, keepalive: !!keepalive, body: raw ? body : body !== undefined ? JSON.stringify(body) : undefined });
+  const noteBody = !raw && String(method).toUpperCase() === 'PUT' && route.split('?', 1)[0] === '/api/note' && body && typeof body === 'object' && !Array.isArray(body)
+    ? { ...body, vaultSessionId: app.vaultSessionId }
+    : body;
+  const response = await fetch(route, { method, headers, keepalive: !!keepalive, body: raw ? body : noteBody !== undefined ? JSON.stringify(noteBody) : undefined });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.error || `Erreur ${response.status}`);
@@ -251,7 +285,7 @@ export function confirmDialog({ title, message, confirm = 'Confirmer', danger = 
 // -------------------------------------------------------------------- menus
 let openMenu = null, menuAnchor = null;
 export function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } menuAnchor?.setAttribute("aria-expanded", "false"); menuAnchor = null; }
-// items: { label, icon, run, danger, checked, disabled, hint } or 'separator'
+// items: { label, icon, run, danger, checked, disabled, hint }, { heading } or 'separator'
 export function showMenu(x, y, items, anchor = null) {
   if (openMenu && anchor && menuAnchor === anchor) { closeMenu(); return null; }
   closeMenu();
@@ -260,6 +294,7 @@ export function showMenu(x, y, items, anchor = null) {
   const menu = h('div.menu', { role: 'menu' });
   for (const item of items.filter(Boolean)) {
     if (item === 'separator') { menu.append(h('div.menu-separator')); continue; }
+    if (item.heading) { menu.append(h('div.menu-heading', item.heading)); continue; }
     menu.append(h(`button.menu-item${item.danger ? '.danger' : ''}`, {
       type: 'button', role: 'menuitem', disabled: !!item.disabled,
       onClick: () => { closeMenu(); item.run(); },
@@ -282,6 +317,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
     const items = $$('.menu-item:not(:disabled)', openMenu);
+    if (!items.length) return;
     const at = items.indexOf(document.activeElement);
     items[(at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
   }

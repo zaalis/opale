@@ -1,4 +1,5 @@
-import { toast } from './core.js';
+import { h, promptText, reportError, toast } from './core.js';
+import { colorPickerUi } from './color-picker.js';
 
 export const Chromatic = window.OpaleChromatic;
 
@@ -34,4 +35,32 @@ export async function copyColors(colors) {
     await navigator.clipboard.writeText(Chromatic.summary(colors));
     toast('Couleurs copiées.');
   } catch { toast('Impossible de copier les couleurs.', { kind: 'error' }); }
+}
+
+export async function saveAsPalette(colors, defaultName = 'Palette extraite') {
+  const hexList = (colors || []).map((c) => (typeof c === 'string' ? c : c?.hex)).filter(Boolean);
+  if (!hexList.length) {
+    toast('Aucune couleur à enregistrer.', { kind: 'error' });
+    return null;
+  }
+  const name = await promptText({
+    title: 'Enregistrer comme palette',
+    label: 'Nom de la palette',
+    value: defaultName,
+    confirm: 'Enregistrer',
+  });
+  if (!name) return null;
+  try {
+    return await colorPickerUi.savePaletteFromColors(name, hexList);
+  } catch (error) {
+    reportError(error);
+    return null;
+  }
+}
+
+export function savePaletteButton(colors, defaultName = 'Palette extraite') {
+  return h('button.btn.small', {
+    type: 'button',
+    onClick: () => saveAsPalette(colors, defaultName),
+  }, 'Enregistrer comme palette');
 }

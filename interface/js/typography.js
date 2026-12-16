@@ -71,6 +71,36 @@ function styled(text, style) {
   return value && text ? `<span data-opale="${value}">${text}</span>` : text;
 }
 
+function plainBoundary(text) {
+  const marker = '\uE000';
+  const clean = Markdown.plainText(`${text}${marker}`);
+  const at = clean.indexOf(marker);
+  return at < 0 ? clean.length : at;
+}
+
+function richOffsetForSource(view, blocks, sourceOffset) {
+  const lines = view.content.split('\n');
+  let baseVisible = 0;
+  for (let index = 0; index < blocks.length; index++) {
+    const block = blocks[index];
+    const source = lines.slice(block.start, block.end + 1).join('\n');
+    const sourceStart = lines.slice(0, block.start).reduce((sum, line) => sum + line.length + 1, 0);
+    const rendered = view.rich.el.children[index];
+    const visibleLength = rendered ? rendered.textContent.length : 0;
+    const sourceEnd = sourceStart + source.length;
+    if (sourceOffset <= sourceEnd || index === blocks.length - 1) {
+      let prefix = source.slice(0, Math.max(0, Math.min(source.length, sourceOffset - sourceStart)));
+      if (block.token.type === 'heading') prefix = prefix.replace(/^\s{0,3}#{1,6}\s?/, '');
+      else if (block.token.type === 'list') prefix = prefix.replace(/(^|\n)\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/g, '$1');
+      else if (block.token.type === 'blockquote') prefix = prefix.replace(/(^|\n)\s*>\s?/g, '$1');
+      const local = plainBoundary(prefix);
+      return baseVisible + Math.min(visibleLength, local);
+    }
+    baseVisible += visibleLength;
+  }
+  return view.rich.el.textContent.length;
+}
+
 // Only this serializer produces persisted markup. Pasted HTML is never inserted
 // into the application DOM; it is parsed in an inert document, reduced to this
 // small vocabulary, and rendered through the same safe Markdown parser.
@@ -530,7 +560,7 @@ export class TypographyBar {
     action('Rechercher', 'search', () => app.commands.run('search:open'));
 
     row = module('view', 'Affichage');
-    for (const [mode, label, symbol] of [['rich','Édition enrichie','pencil'],['live','Aperçu en direct','eye'],['source','Source Markdown','code'],['reading','Lecture','book']]) {
+    for (const [mode, label, symbol] of [['rich','Édition','pencil'],['live','Aperçu en direct','eye'],['source','Source Markdown','code'],['reading','Lecture','book']]) {
       const control = action(label, symbol, () => {
         if (mode === 'rich') this.activateRich();
         else view.setMode(mode);
@@ -628,10 +658,29 @@ export class TypographyBar {
   ownsControl(node){return !!node&&(this.el.contains(node)||this.popover?.contains(node));}
   updateSoon(){if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=null;this.update();});}
   activateRich(){
-    const v=this.view,area=v.activeTextarea?.();let selected='';
-    if(area)selected=Markdown.plainText(area.value.slice(area.selectionStart,area.selectionEnd));
+    const v=this.view,area=v.activeTextarea?.();
+    const selection=area&&area.selectionStart!==area.selectionEnd?{
+      text:area.value.slice(area.selectionStart,area.selectionEnd),
+      raw:v.sourceRangeForTextarea?.(area,area.selectionStart,area.selectionEnd),
+    }:null;
     if(v.mode!=='rich')v.setMode('rich');
-    if(selected&&v.rich){const at=v.rich.el.textContent.indexOf(selected);if(at>=0)v.rich.selectOffsets(at,at+selected.length);}
+    if(!selection?.text||!v.rich)return;
+    const selected=Markdown.plainText(selection.text);
+    if(!selected)return;
+    const blocks=Markdown.liveBlocks(v.content);
+    let start=0,end=0;
+    if(selection.raw&&blocks.length){
+      start=richOffsetForSource(v,blocks,selection.raw.start);
+      end=richOffsetForSource(v,blocks,selection.raw.end);
+    }
+    const visible=v.rich.el.textContent;
+    if(visible.slice(start,end)!==selected){
+      let match=visible.indexOf(selected),best=-1,bestDistance=Infinity;
+      while(match>=0){const distance=Math.abs(match-start);if(distance<bestDistance){best=match;bestDistance=distance;}match=visible.indexOf(selected,match+1);}
+      if(best<0)return;
+      start=best;end=best+selected.length;
+    }
+    v.rich.selectOffsets(start,end);
   }
   selectionInside(node){if(!node)return false;const s=getSelection();return !!(s.rangeCount&&node.contains(s.anchorNode)&&node.contains(s.focusNode));}
   rememberTarget(){const active=document.activeElement;if(active===this.view.titleEl||this.selectionInside(this.view.titleEl))this.pendingTarget='title';else if(this.view.rich&&(active===this.view.rich.el||this.selectionInside(this.view.rich.el)))this.pendingTarget='body';else if(this.ownsControl(active)&&this.holdTarget)this.pendingTarget=this.holdTarget;else if(!this.ownsControl(active))this.pendingTarget=null;if(this.pendingTarget)this.holdTarget=this.pendingTarget;}

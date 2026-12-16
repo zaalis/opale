@@ -10,7 +10,7 @@ const ACCENTS = ['#fbbf24', '#8b7cf6', '#38bdf8', '#2dd4bf', '#4ade80', '#fb7185
 
 const SECTIONS = [
   ['editor', 'Éditeur'], ['files', 'Fichiers et liens'], ['appearance', 'Apparence'], ['daily', 'Notes quotidiennes et modèles'],
-  ['design', 'Opal Design'], ['hotkeys', 'Raccourcis clavier'], ['plugins', 'Plugins'], ['integrations', 'Intégrations'], ['connection', 'Connexion à zaalis IDE'], ['about', 'À propos'],
+  ['workspace', 'Espace & Outils'], ['design', 'Opal Design'], ['hotkeys', 'Raccourcis clavier'], ['plugins', 'Plugins'], ['integrations', 'Intégrations'], ['connection', 'Connexion à zaalis IDE'], ['about', 'À propos'],
 ];
 
 function row(label, hint, control) {
@@ -36,16 +36,19 @@ function text(key, label, placeholder) {
 const PANES = {
   design: () => [designSettingsPane()],
   plugins: () => [pluginsUi.pane()],
-  editor: () => [
-    row('Mode par défaut', 'Comment une note s’ouvre.', select('defaultMode', 'Mode par défaut', [['rich', 'Édition enrichie'], ['live', 'Aperçu en direct'], ['source', 'Source'], ['reading', 'Lecture']])),
-    row('Largeur de ligne lisible', 'Limite la largeur du texte pour le confort de lecture.', toggle('readableLineLength', 'Largeur de ligne lisible')),
-    row('Taille du texte', `${app.settings.fontSize} px`, (() => {
-      const input = h('input', { type: 'range', min: '12', max: '24', step: '1', value: String(app.settings.fontSize), 'aria-label': 'Taille du texte', onInput: () => { document.documentElement.style.setProperty('--font-size', `${input.value}px`); input.closest('.setting').querySelector('.setting-hint').textContent = `${input.value} px`; }, onChange: () => settingsUi.change({ fontSize: Number(input.value) }) });
-      return input;
-    })()),
-    row('Afficher les propriétés', 'Montre le bloc de propriétés (frontmatter) en haut des notes.', toggle('showProperties', 'Afficher les propriétés')),
-    row('Correcteur orthographique', 'Souligne les fautes pendant la saisie.', toggle('spellcheck', 'Correcteur orthographique')),
-  ],
+  editor: () => {
+    const fontSize = Number(app.settings.fontSize) || 16;
+    return [
+      row('Mode par défaut', 'Comment une note s’ouvre.', select('defaultMode', 'Mode par défaut', [['rich', 'Édition'], ['live', 'Aperçu en direct'], ['source', 'Source'], ['reading', 'Lecture']])),
+      row('Largeur de ligne lisible', 'Limite la largeur du texte pour le confort de lecture.', toggle('readableLineLength', 'Largeur de ligne lisible')),
+      row('Taille du texte', `${fontSize} px`, (() => {
+        const input = h('input', { type: 'range', min: '12', max: '24', step: '1', value: String(fontSize), 'aria-label': 'Taille du texte', onInput: () => { document.documentElement.style.setProperty('--font-size', `${input.value}px`); input.closest('.setting').querySelector('.setting-hint').textContent = `${input.value} px`; }, onChange: () => settingsUi.change({ fontSize: Number(input.value) }) });
+        return input;
+      })()),
+      row('Afficher les propriétés', 'Montre le bloc de propriétés (frontmatter) en haut des notes.', toggle('showProperties', 'Afficher les propriétés')),
+      row('Correcteur orthographique', 'Souligne les fautes pendant la saisie.', toggle('spellcheck', 'Correcteur orthographique')),
+    ];
+  },
   files: () => [
     row('Emplacement des nouvelles notes', 'Où Ctrl+N crée une note.', select('newNoteLocation', 'Emplacement des nouvelles notes', [['root', 'Racine du coffre'], ['current', 'Même dossier que la note active'], ['folder', 'Dossier indiqué ci-dessous']])),
     row('Dossier des nouvelles notes', 'Utilisé avec « Dossier indiqué ».', text('newNoteFolder', 'Dossier des nouvelles notes', 'Boîte de réception')),
@@ -68,6 +71,14 @@ const PANES = {
     row('Modèle de note quotidienne', 'Nom d’une note dont le contenu sert de point de départ.', text('dailyTemplate', 'Modèle de note quotidienne', 'Modèles/Quotidien')),
     row('Dossier des modèles', 'Les notes de ce dossier sont proposées par « Insérer un modèle ».', text('templateFolder', 'Dossier des modèles', 'Modèles')),
     h('p.setting-note', 'Dans un modèle : ', h('code', '{{title}}'), ', ', h('code', '{{date}}'), ', ', h('code', '{{time}}'), ' ou ', h('code', '{{date:dddd D MMMM YYYY}}'), '.'),
+  ],
+  workspace: () => [
+    row('Ouvrir le tableau de bord dans les nouveaux onglets', 'Désactivé par défaut : un onglet vide et léger s’ouvre. Le tableau de bord reste accessible dans la navigation.', toggle('openDashboardOnNewTab', 'Ouvrir le tableau de bord dans les nouveaux onglets')),
+    row('Afficher les astuces de démarrage', 'Montre le bandeau « Bien démarrer » sur le tableau de bord.', toggle('showQuickTips', 'Afficher les astuces de démarrage')),
+    row('Dossier des notes flottantes', 'Dossier du coffre où sont créées les notes flottantes Markdown.', text('floatingNoteFolder', 'Dossier des notes flottantes', 'Notes flottantes')),
+    row('Dossier de la boîte de réception', 'Dossier utilisé par la Drop Zone pour les captures et fichiers déposés.', text('inboxFolder', 'Dossier de la boîte de réception', 'Boîte de réception')),
+    row('Surveillance du presse-papiers système', 'Enregistre automatiquement les éléments copiés sur le Mac (application de bureau).', toggle('clipboardMonitor', 'Surveillance du presse-papiers système')),
+    row('Historique maximal par document', 'Nombre maximal de versions compressées conservées pour chaque note ou moodboard.', numberSelect('historyMaxVersions', 'Historique maximal par document', [[20, '20 versions'], [40, '40 versions'], [60, '60 versions'], [100, '100 versions'], [200, '200 versions']])),
   ],
   integrations: () => syncUi.pane(),
   hotkeys: () => [h('div.hotkeys', app.commands.hotkeys().sort((a, b) => a.name.localeCompare(b.name)).map((item) => h('div.hotkey', h('span', item.name), h('kbd', item.hotkey))))],
@@ -126,6 +137,12 @@ export const settingsUi = {
       const result = await api('/api/settings', { method: 'PUT', body: patch });
       app.settings = result.settings;
       this.apply();
+      if (patch && 'clipboardMonitor' in patch && app.nativeBridge?.isNative) {
+        app.nativeBridge.setClipboardMonitor(!!app.settings.clipboardMonitor).catch(() => {});
+      }
+      if (patch && 'showQuickTips' in patch) {
+        bus.emit('quick-tips-changed', !!app.settings.showQuickTips);
+      }
       bus.emit('settings', patch);
     } catch (error) { reportError(error); }
   },

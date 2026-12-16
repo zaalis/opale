@@ -1,0 +1,83 @@
+/* Opale — the phone button and its window, then the layout used on phones and
+   tablets. The `.is-remote` rules never apply on the computer itself. */
+
+.ribbon-phone.on, .ribbon-phone.on:hover:not(:disabled) { color: var(--ok); }
+
+.phone-panel { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 4px 2px; }
+.phone-panel p { margin: 0; line-height: 1.5; color: var(--text-1); }
+.phone-panel .phone-hint { color: var(--text-2); font-size: 12.5px; }
+.phone-hero { color: var(--accent); padding: 6px 0; }
+.phone-link { display: flex; gap: 6px; width: 100%; }
+.phone-link .phone-url { flex: 1; min-width: 0; font-size: 12px; user-select: text; }
+.phone-qr { width: min(240px, 100%, 38vh); aspect-ratio: 1; border-radius: var(--radius-lg); overflow: hidden; background: #fff; flex-shrink: 0; }
+.phone-qr svg { display: block; width: 100%; height: 100%; }
+.phone-network { max-width: 100%; padding: 6px 10px; background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.phone-panel .phone-status { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text-2); }
+.phone-status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.phone-panel .phone-status.on { color: var(--ok); }
+.phone-status.on .dot { background: var(--ok); }
+.phone-main { align-self: stretch; justify-content: center; min-height: 36px; }
+.modal.modal-phone { max-height: 90vh; }
+.modal-phone .modal-body { overflow-y: auto; }
+.modal-backdrop:has(.modal-phone) { padding-top: 5vh; }
+
+/* ---------------------------------------------- phones and tablets: touch */
+/* Follow the visible height, so that browser bars never hide the bottom. */
+.is-remote #app { height: 100dvh; }
+.is-remote body { overscroll-behavior: none; }
+/* Features that need the computer. */
+.is-remote :is(.ribbon-agent, .ribbon-update, .pinterest-tab, .status-agent, .collab-section) { display: none !important; }
+
+@media (pointer: coarse) {
+  .is-remote .ribbon { width: 52px; overflow-y: auto; }
+  .is-remote .icon-btn { width: 40px; height: 40px; }
+  .is-remote :is(.sidebar-tabs, .panel-toolbar) { flex-wrap: wrap; }
+  .is-remote .tabbar { height: 48px; }
+  .is-remote .tabbar .tab { height: 38px; }
+  .is-remote .tab-close { width: 28px; height: 28px; }
+  .is-remote .view-header { height: 48px; }
+  .is-remote :is(.tree-row, .result-file, .tag-row, .outline-row, .menu-item, .picker-item, .suggest-item, .settings-nav-item) { min-height: 40px; }
+  .is-remote .btn { min-height: 40px; }
+  /* Under 16px, iOS zooms the page when a field takes the focus. */
+  .is-remote :is(input, textarea, select) { font-size: 16px; }
+  .is-remote :is(.tree-row, .tab) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+
+/* ------------------------------------------- narrow screens: side drawers */
+.drawer-backdrop { display: none; }
+/* Closed drawers wait outside the screen: clip them, or the page grows sideways. */
+.is-compact .workspace { position: relative; overflow: clip; }
+.is-compact .resizer { display: none; }
+.is-compact .sidebar {
+  position: absolute; top: 0; bottom: 0; z-index: 30; width: min(320px, calc(100vw - 64px)) !important;
+  box-shadow: var(--shadow); transition: transform var(--motion-standard) var(--ease-apple), visibility var(--motion-standard);
+}
+.is-compact .sidebar.left { left: 52px; }
+.is-compact .sidebar.right { right: 0; }
+.is-compact .sidebar.is-collapsed { width: min(320px, calc(100vw - 64px)) !important; visibility: hidden; opacity: 1; box-shadow: none; }
+.is-compact .sidebar.left.is-collapsed { transform: translateX(calc(-100% - 52px)); border-right-width: 1px; }
+.is-compact .sidebar.right.is-collapsed { transform: translateX(100%); border-left-width: 1px; }
+.is-compact .ribbon { position: relative; z-index: 31; }
+.is-compact.has-drawer .drawer-backdrop { display: block; position: absolute; inset: 0 0 0 52px; z-index: 29; background: rgba(8, 7, 14, .55); }
+.is-compact .main { min-width: 0; }
+.is-compact .note-scroll { padding-inline: 16px; }
+.is-compact .empty-actions { min-width: 0; width: 100%; }
+.is-compact .empty-action kbd { display: none; }
+.is-compact .statusbar { overflow: hidden; white-space: nowrap; }
+.is-compact .statusbar > :not(.status-sync, .status-save, .status-space) { display: none; }
+/* The formatting bar scrolls sideways instead of wrapping over the note. */
+.is-compact .note-typebar { overflow-x: auto; flex-wrap: nowrap; }
+.is-compact .modal-backdrop { padding: 12px 8px; }
+.is-compact .modal { max-height: calc(100dvh - 24px); }
+.is-compact .modal-settings { height: calc(100dvh - 24px); }
+.is-compact .settings { flex-direction: column; }
+.is-compact .settings-main { min-height: 0; }
+.is-compact .settings-nav { width: 100%; flex-direction: row; overflow-x: auto; flex-shrink: 0; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; }
+.is-compact .settings-nav-item { white-space: nowrap; flex-shrink: 0; }
+.is-compact .settings-head { padding-left: 14px; }
+.is-compact .settings-pane { padding: 0 14px 20px; }
+.is-compact .setting { flex-wrap: wrap; gap: 8px; }
+.is-compact .setting-control { max-width: 100%; }
+/* Sections that only make sense on the computer. */
+.is-remote .settings-nav-item:is([data-section="connection"], [data-section="plugins"], [data-section="integrations"], [data-section="design"], [data-section="about"]) { display: none; }
+.is-compact .launcher { grid-template-columns: 1fr; }

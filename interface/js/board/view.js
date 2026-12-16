@@ -53,9 +53,10 @@ export class BoardView {
     this.savedCamera = options.camera && Number.isFinite(options.camera.k) ? options.camera : null;
     this.history = new History(this);
     this.dirtyIds = new Set(); this.orderDirty = false; this.frame = 0;
-    this.loaded = false; this.readOnly = false; this.conflict = false;
+    this.loaded = false; this.readOnly = false; this.conflict = false; this.destroyed = false;
     this.saving = false; this.pendingMtime = null; this.mtime = 0; this.savedText = '';
     this.unsaved = false; this.firstUnsaved = 0; this.saveTimer = null;
+    this._externalPromise = null;
     this.widgetFocus = null; this.interacting = null; this.editing = null;
     this.build();
     this.input = new Input(this);
@@ -123,6 +124,7 @@ export class BoardView {
   async load() {
     try {
       const file = await api(`/api/note?path=${encodeURIComponent(this.path)}`);
+      if (this.destroyed) return;
       this.adoptText(file.content, file.mtime);
       this.loaded = true;
       installDesign(this);
@@ -131,6 +133,7 @@ export class BoardView {
       else this.zoomToFit(false);
       this.ui.update();
     } catch (error) {
+      if (this.destroyed) return;
       this.stage.replaceChildren(h('div.empty-state', h('p', error.status === 404 ? 'Ce moodboard n’existe plus.' : `Impossible d’ouvrir le moodboard : ${error.message}`)));
     }
   }
@@ -398,6 +401,7 @@ export class BoardView {
       this.savePromise = api('/api/note', { method: 'PUT', body: { path: this.path, content: text, baseMtime: this.mtime }, keepalive: !!app.unloading && text.length < 60000 });
       const result = await this.savePromise;
       this.mtime = result.mtime; this.savedText = text;
+      app.docSync?.notifyBoardSaved?.(this.path, { mtime: result.mtime });
     } catch (error) {
       failed = true;
       this.unsaved = true;
@@ -416,6 +420,10 @@ export class BoardView {
   async flush() { clearTimeout(this.saveTimer); if (this.editing) this.finishEdit(true); if (this.history.open) this.history.commit(); if (this.saving) { try { await this.savePromise; } catch {} } if (this.unsaved) await this.save(); }
 
   onIndex(change) {
+    const selfUpsert = (change.upserts || []).find((entry) => entry.path === this.path);
+    if (selfUpsert && !this.unsaved && !this.saving && selfUpsert.mtime !== this.mtime) {
+      this.onFileChanged(selfUpsert);
+    }
     // Pictures and notes shown on the board may have appeared, moved or changed.
     const touched = new Set([...(change.upserts || []).map((entry) => entry.path), ...(change.removes || []), ...(change.renames || []).flat()]);
     if (!touched.size) return;
@@ -424,22 +432,48 @@ export class BoardView {
     if (ids.length) this.sync(ids);
   }
 
+  async reloadFromDisk() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.saveAgain = false;
+    this.pendingMtime = null;
+    if (this.editing) this.finishEdit(false);
+    if (this.history.open) this.history.commit();
+    let file;
+    try { file = await api(`/api/note?path=${encodeURIComponent(this.path)}`); } catch (error) { reportError(error); return; }
+    if (this.destroyed) return;
+    const camera = { ...this.camera };
+    this.unsaved = false;
+    this.conflict = false;
+    this.hideBanner();
+    this.adoptText(file.content, file.mtime);
+    this.loaded = true;
+    this.history.undoStack = [];
+    this.history.redoStack = [];
+    this.ui.updateHistory();
+    this.setCamera(camera.x, camera.y, camera.k);
+  }
+
   // The index reports a new version of this file.
   onFileChanged(entry) {
     if (!this.loaded || entry.mtime === this.mtime) return;
     if (this.saving) { this.pendingMtime = entry.mtime; return; }
     this.externalChange();
   }
-  async externalChange() {
-    let file;
-    try { file = await api(`/api/note?path=${encodeURIComponent(this.path)}`); } catch { return; }
-    if (file.mtime === this.mtime) return;
-    if (file.content === this.savedText) { this.mtime = file.mtime; return; }
-    if (this.unsaved || this.history.open || this.editing) { this.showConflict(file); return; }
-    const camera = { ...this.camera };
-    this.adoptText(file.content, file.mtime);
-    this.history.undoStack = []; this.history.redoStack = []; this.ui.updateHistory();
-    this.setCamera(camera.x, camera.y, camera.k);
+  externalChange() {
+    if (this._externalPromise) return this._externalPromise;
+    this._externalPromise = (async () => {
+      let file;
+      try { file = await api(`/api/note?path=${encodeURIComponent(this.path)}`); } catch { return; }
+      if (this.destroyed || file.mtime === this.mtime) return;
+      if (file.content === this.savedText) { this.mtime = file.mtime; return; }
+      if (this.unsaved || this.history.open || this.editing) { this.showConflict(file); return; }
+      const camera = { ...this.camera };
+      this.adoptText(file.content, file.mtime);
+      this.history.undoStack = []; this.history.redoStack = []; this.ui.updateHistory();
+      this.setCamera(camera.x, camera.y, camera.k);
+    })().finally(() => { this._externalPromise = null; });
+    return this._externalPromise;
   }
   showConflict(current) {
     this.conflict = true;
@@ -584,6 +618,7 @@ export class BoardView {
   stats() { return { elements: this.doc.elements.length }; }
 
   destroy() {
+    this.destroyed = true;
     this.prototype?.destroy();
     this.design?.destroy();
     this.input.destroy();
