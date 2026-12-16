@@ -46,6 +46,7 @@ jobs:
             const zones = report.window && report.window.zones;
             if (report.error || !zones || bad.length || !report.window.page || zones.top !== "move" || zones.content !== "content" || zones.bottom !== "bottom") process.exit(1);
           ' "$RUNNER_TEMP/selftest.json"
+      - name: Archive application
         run: ditto -c -k --sequesterRsrc --keepParent dist/Opale.app dist/Opale-macOS-universal.zip
       - uses: actions/upload-artifact@v4
         with:
